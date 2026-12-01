@@ -4,7 +4,9 @@ Hệ thống RAG bằng Python để hỏi đáp, tóm tắt và soạn thảo t
 (khoảng 2.915 văn bản). LibreChat gọi vào qua một gateway tương thích OpenAI. Người dùng và tài liệu đều bằng
 tiếng Việt: trả lời người dùng bằng tiếng Việt.
 
-Thư mục này **không được git theo dõi** (nằm trong repo LibreChat ở dạng untracked). Không commit trừ khi được yêu cầu.
+Thư mục này là **repo git riêng** (remote `origin` = GitHub `quanto260903/hanoi_metro`), lồng trong repo LibreChat
+nhưng không thuộc repo đó. `.gitignore` loại `.env`, `data/`, `docs/`, `config/access/nguoi_dung.csv`.
+Chỉ commit khi được yêu cầu, làm trên nhánh riêng, không push nếu chưa được đồng ý.
 `AGENTS.md` ở thư mục cha là quy tắc của LibreChat (TypeScript), không áp dụng cho mã Python ở đây.
 
 Tài liệu chi tiết (đọc khi cần sâu hơn file này):
