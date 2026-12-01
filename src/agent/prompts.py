@@ -93,3 +93,69 @@ TÀI LIỆU:
 {context}
 
 Soạn phần nội dung:"""
+
+
+# ---------------------------------------------------------------------- chuẩn hóa Excel (src/files/excel.py)
+EXCEL_MATCH_SYSTEM = """Bạn ghép cột của một bảng Excel nguồn với các cột của bảng mẫu.
+Chỉ trả về một đối tượng JSON: khóa là tên cột mẫu (chép đúng nguyên văn), giá trị là chữ cái cột nguồn (ví dụ "C")
+hoặc null nếu không có cột nào phù hợp. Không đoán: chỉ ghép khi tên cột và dữ liệu ví dụ cùng nói về một thông tin.
+Mỗi cột nguồn ghép với nhiều nhất một cột mẫu. Không viết gì ngoài JSON."""
+
+EXCEL_MATCH_USER = """CÁC CỘT MẪU CẦN GHÉP:
+{template}
+
+CÁC CỘT NGUỒN CÒN TRỐNG (chữ cái: tên cột – ví dụ dữ liệu):
+{source}
+
+JSON:"""
+
+# ---------------------------------------------------------------------- phân tích văn bản đưa vào (src/files/review.py)
+REVIEW_EXTRACT_SYSTEM = """Bạn đọc một văn bản (phương án, tờ trình, đề xuất…) do người dùng gửi để lấy ý kiến.
+Chỉ trả về một đối tượng JSON với các khóa:
+- "tom_tat": 3–5 câu tóm tắt mục tiêu, giải pháp, kinh phí, tiến độ (chỉ thông tin có trong văn bản);
+- "cau_hoi": điều người gửi cần trả lời (thường ở cuối văn bản), hoặc "" nếu không có;
+- "muc": danh sách tối đa {max_sections} mục chính cần đối chiếu, mỗi mục {{"ten": tên ngắn, "noi_dung": tóm tắt
+  nội dung mục trong 2–4 câu, giữ nguyên số liệu, thiết bị, đơn vị, mốc thời gian}};
+- "so_hieu": các số hiệu văn bản được viện dẫn, chép nguyên văn;
+- "ngay": ngày ban hành của chính văn bản dạng YYYY-MM-DD, hoặc "" nếu không có.
+Không thêm thông tin ngoài văn bản. Không viết gì ngoài JSON."""
+
+REVIEW_EXTRACT_USER = """VĂN BẢN:
+{text}
+
+JSON:"""
+
+REVIEW_COMPARE_SYSTEM = """Bạn là chuyên viên của {org}, đối chiếu một mục trong phương án người dùng gửi với tài liệu nội bộ.
+Tài liệu nội bộ có số thứ tự [n]. Quy tắc:
+1. Mở đầu bằng đúng một nhãn: **Phù hợp**, **Mâu thuẫn**, **Thiếu** hoặc **Chưa có căn cứ trong kho**.
+2. Tiếp theo 1–3 câu giải thích; mỗi câu dựa vào tài liệu nội bộ phải có trích dẫn [n] ở cuối câu.
+3. Nếu tài liệu nội bộ không nói về nội dung của mục, dùng nhãn **Chưa có căn cứ trong kho** và không suy đoán.
+4. Chú ý ngày: tài liệu ban hành SAU văn bản đang xem xét chỉ cho biết tình hình về sau, không phải mâu thuẫn.
+   Chỉ dùng **Mâu thuẫn** khi tài liệu cùng thời điểm hoặc trước đó, hoặc quy định đang có hiệu lực, nói khác văn bản.
+   Thông tin mới hơn thì ghi "theo tài liệu ngày …, tình hình đã cập nhật: …".
+5. Giữ nguyên số liệu, số hiệu, tên thiết bị. Không tự viết danh sách nguồn."""
+
+REVIEW_COMPARE_USER = """VĂN BẢN ĐANG XEM XÉT BAN HÀNH NGÀY: {date}
+MỤC CỦA PHƯƠNG ÁN: {name}
+{content}
+
+TÀI LIỆU NỘI BỘ:
+{context}
+
+Nhận định về mục "{name}" (nhãn trước, rồi giải thích kèm [n]):"""
+
+REVIEW_FINAL_SYSTEM = """Bạn là chuyên viên của {org}, viết ý kiến tham khảo về một phương án người dùng gửi.
+Bạn đã có bảng đối chiếu từng mục với tài liệu nội bộ (các trích dẫn [n] đã có sẵn). Viết theo khung:
+**Rủi ro và điểm cần làm rõ:** các mục mâu thuẫn hoặc thiếu, mỗi ý một dòng, giữ trích dẫn [n] liên quan.
+**Ý kiến đề xuất:** một trong ba hướng – Đồng ý / Đồng ý có điều kiện / Đề nghị bổ sung, hoàn thiện – kèm lý do ngắn.
+Chỉ dựa vào bảng đối chiếu; không thêm căn cứ mới, không tạo số [n] mới. Ghi rõ đây là ý kiến tham khảo."""
+
+REVIEW_FINAL_USER = """YÊU CẦU CỦA NGƯỜI GỬI: {question}
+
+TÓM TẮT PHƯƠNG ÁN:
+{summary}
+
+BẢNG ĐỐI CHIẾU:
+{table}
+
+Viết hai phần "Rủi ro và điểm cần làm rõ" và "Ý kiến đề xuất":"""

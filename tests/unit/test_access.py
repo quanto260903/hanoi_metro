@@ -17,6 +17,7 @@ from src.gateway.server import NOT_REGISTERED, AccessLog, create_app
 from src.indexing.indexer import Blocklist
 from src.indexing.models import DocRecord
 from src.retrieval.engine import SearchEngine
+from src.retrieval.query import parse_query
 from src.store.base import AccessScope, Filters
 
 from conftest import FakeLLM, ROOT
@@ -344,3 +345,17 @@ def test_draft_split_doc_codes_and_personal_ids(tmp_path):
     assert has_personal_ids("Căn cước công dân 037201004350") and not has_personal_ids("số 037201004350")
     codes, src = draft_split_codes(doc("1245 QĐ.pdf"), policy, {}, "Chứng minh nhân dân/Căn cước 015089000144")
     assert codes == ["TCNS"] and "CCCD" in src
+
+
+def test_keyword_branch_and_listing_respect_labels(labelled):
+    """Bộ lọc quyền dạng EXISTS: nhánh từ khóa (bí danh d.) và liệt kê (không bí danh) đều không lọt văn bản ngoài quyền."""
+    store, cv_id = labelled
+    q = parse_query("công văn biên bản", ABBREV)
+    for scope, allowed in ((AccessScope(frozenset({"VTQLPT"})), {cv_id}), (AccessScope(frozenset({"KHDA"})), {BB_ID}),
+                           (AccessScope(frozenset({"XYZ"})), set())):
+        f = Filters(access=scope)
+        hits = {store.get_chunks([cid])[cid].doc_id for cid, _ in store.search(q, f, 50)}
+        assert hits == allowed, "thấy đúng văn bản được phép, không lọt văn bản khác"
+        assert {d.doc_id for d in store.list_documents(f)[0]} == allowed
+    where, _ = store._filter_sql(Filters(access=AccessScope(frozenset({"KHDA"}))), alias="")
+    assert "a.doc_id = documents.doc_id" in where[-1], "cột ngoài phải ghi rõ bảng"

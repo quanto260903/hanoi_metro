@@ -28,6 +28,9 @@ class SearchConfig:
     rerank_top: int = 30
     final_k: int = 8
     parent_expand: int = 6
+    # trọng số từng nhánh khi gộp RRF ({} = bằng nhau). Nhánh từ khóa nhiễu với câu hỏi diễn đạt khác chữ:
+    # đoạn trùng từ ở cả hai nhánh (hạng trung bình) vượt đoạn vector xếp hạng 1 nếu hai nhánh ngang nhau.
+    weights: Dict[str, float] = field(default_factory=dict)
 
 
 @dataclass
@@ -76,14 +79,17 @@ class SearchResult:
     listing: Optional[Tuple[List[DocRecord], int]] = None
     degraded: List[str] = field(default_factory=list)     # nhánh bị lỗi (kết quả chỉ từ nhánh còn lại)
     latency_ms: float = 0.0
+    map_scope: Optional[object] = None                    # src.map.lookup.MapScope: bản đồ đã chỉ hướng tìm
 
 
-def rrf_fuse(results: Dict[str, Ranked], k: int) -> List[Tuple[str, float, Dict[str, int]]]:
+def rrf_fuse(results: Dict[str, Ranked], k: int,
+             weights: Optional[Dict[str, float]] = None) -> List[Tuple[str, float, Dict[str, int]]]:
     scores: Dict[str, float] = {}
     ranks: Dict[str, Dict[str, int]] = {}
     for branch, ranked in results.items():
+        w = (weights or {}).get(branch, 1.0)
         for cid, rank in ranked:
-            scores[cid] = scores.get(cid, 0.0) + 1.0 / (k + rank)
+            scores[cid] = scores.get(cid, 0.0) + w / (k + rank)
             ranks.setdefault(cid, {})[branch] = rank
     return [(cid, s, ranks[cid]) for cid, s in sorted(scores.items(), key=lambda kv: kv[1], reverse=True)]
 
@@ -96,18 +102,31 @@ class SearchEngine:
         abbrev: AbbreviationDictionary,
         reranker=None,
         config: Optional[SearchConfig] = None,
+        entity_map=None,
     ):
         self.store = store
         self.branches = list(branches)
         self.abbrev = abbrev
         self.reranker = reranker
         self.cfg = config or SearchConfig()
+        self.entity_map = entity_map          # src.map.lookup.EntityMap; None = tìm như trước, không qua bản đồ
         self._pool = ThreadPoolExecutor(max_workers=max(2, len(self.branches)), thread_name_prefix="search")
 
     def parse(self, text: str) -> ParsedQuery:
         return parse_query(text, self.abbrev)
 
-    def list_documents(self, q: ParsedQuery, filters: Optional[Filters] = None, limit: int = 200) -> Tuple[List[DocRecord], int]:
+    def map_scope(self, q: ParsedQuery, f: Filters):
+        """Bước 0: tra bản đồ thực thể. None khi không có bản đồ, câu không nhắc thực thể nào, hoặc đã lọc theo doc_id."""
+        if self.entity_map is None or f.doc_ids is not None:
+            return None
+        try:
+            return self.entity_map.scope(q.text)
+        except Exception as e:                    # bản đồ lỗi không được làm hỏng tìm kiếm thường
+            logger.warning(f"Tra bản đồ thực thể lỗi, tìm kiếm không qua bản đồ: {e}")
+            return None
+
+    def list_documents(self, q: ParsedQuery, filters: Optional[Filters] = None, limit: int = 200,
+                       scope=None) -> Tuple[List[DocRecord], int]:
         f = replace(filters or Filters())
         if q.loai_vb and not f.loai_vb:
             f.loai_vb = q.loai_vb
@@ -115,15 +134,49 @@ class SearchEngine:
             f.year_from, f.year_to = min(q.years), max(q.years)
         if q.huong_vb and not f.huong_vb:
             f.huong_vb = q.huong_vb
-        return self.store.list_documents(f, keyword=listing_keywords(q), limit=limit)
+        keyword = listing_keywords(q)
+        scope = scope if scope is not None else self.map_scope(q, f)
+        if scope is not None and not scope.too_broad:
+            from src.map.lookup import strip_matched
+            f.doc_ids = sorted(scope.doc_ids)
+            keyword = strip_matched(keyword, sorted(scope.matched_words))
+        return self.store.list_documents(f, keyword=keyword, limit=limit)
 
     def search(self, query: Union[str, ParsedQuery], filters: Optional[Filters] = None, k: Optional[int] = None,
                branches: Optional[Sequence[str]] = None) -> SearchResult:
+        """
+        Bản đồ trước: nếu câu hỏi nhắc thực thể có trong bản đồ, tìm lai trong các văn bản bản đồ chỉ ra trước,
+        rồi bổ sung kết quả tìm trên toàn kho cho đủ k (bản đồ thiếu cạnh thì vẫn không mất kết quả).
+        """
         started = time.perf_counter()
         q = self.parse(query) if isinstance(query, str) else query
         f = filters or Filters()
         k = k or self.cfg.final_k
+        scope = self.map_scope(q, f)
 
+        degraded: List[str] = []
+        top: List[Evidence] = []
+        if scope is not None and scope.doc_ids and not scope.too_broad:
+            top, degraded = self._search(q, replace(f, doc_ids=sorted(scope.doc_ids)), k, branches)
+        if len(top) < k:
+            more, failed = self._search(q, f, k, branches)
+            seen = {ev.chunk.chunk_id for ev in top}
+            top += [ev for ev in more if ev.chunk.chunk_id not in seen][:k - len(top)]
+            degraded = list(dict.fromkeys(degraded + failed))
+
+        parent_ids = [ev.chunk.parent_id for ev in top[: self.cfg.parent_expand]]
+        parents = self.store.get_parents(list(dict.fromkeys(parent_ids)))
+        for i, ev in enumerate(top, start=1):
+            ev.rank = i
+            if i <= self.cfg.parent_expand:
+                ev.parent = parents.get(ev.chunk.parent_id)
+
+        listing = self.list_documents(q, f, scope=scope) if q.listing else None
+        return SearchResult(q, top, listing, degraded, (time.perf_counter() - started) * 1000, scope)
+
+    def _search(self, q: ParsedQuery, f: Filters, k: int,
+                branches: Optional[Sequence[str]]) -> Tuple[List[Evidence], List[str]]:
+        """Một lượt tìm lai: chạy song song các nhánh, gộp RRF, đa dạng hóa, xếp lại; trả (top k, nhánh lỗi)."""
         active = [b for b in self.branches if not branches or b.name in branches]
         futures = {b.name: self._pool.submit(b.search, q, f, self.cfg.branch_k) for b in active}
         results: Dict[str, Ranked] = {}
@@ -137,7 +190,7 @@ class SearchEngine:
         if active and len(degraded) == len(active):
             raise RuntimeError(f"Tất cả nhánh tìm kiếm đều lỗi: {', '.join(degraded)}")
 
-        fused = rrf_fuse(results, self.cfg.rrf_k)
+        fused = rrf_fuse(results, self.cfg.rrf_k, self.cfg.weights)
         pool_ids = [cid for cid, _, _ in fused[: self.cfg.rerank_top * 3]]
         chunks = self.store.get_chunks(pool_ids)
         docs = self.store.get_documents(list({c.doc_id for c in chunks.values()}))
@@ -148,17 +201,7 @@ class SearchEngine:
             if owners:
                 candidates = sorted(owners + candidates, key=lambda ev: self._code_tier(ev, q.codes))
         candidates = self._rerank(q, candidates[: self.cfg.rerank_top])
-        top = candidates[:k]
-
-        parent_ids = [ev.chunk.parent_id for ev in top[: self.cfg.parent_expand]]
-        parents = self.store.get_parents(list(dict.fromkeys(parent_ids)))
-        for i, ev in enumerate(top, start=1):
-            ev.rank = i
-            if i <= self.cfg.parent_expand:
-                ev.parent = parents.get(ev.chunk.parent_id)
-
-        listing = self.list_documents(q, f) if q.listing else None
-        return SearchResult(q, top, listing, degraded, (time.perf_counter() - started) * 1000)
+        return candidates[:k], degraded
 
     def _diversify(self, fused, chunks: Dict[str, Chunk], docs: Dict[str, DocRecord], q: ParsedQuery) -> List[Evidence]:
         evidence = [

@@ -1,0 +1,171 @@
+"""Hỏi lại viết tắt lạ (src.map.clarify): mọi văn bản ở đây là dữ liệu giả."""
+
+import json
+
+import pytest
+from starlette.testclient import TestClient
+
+from src.agent.assistant import DocumentAssistant
+from src.config import AgentConfig
+from src.gateway.server import create_app
+from src.indexing.indexer import Blocklist
+from src.map.build import build_map
+from src.map.clarify import CHO_DUYET, DA_DUYET, MARKER, THUC_THE, TU_CHOI, VIET_TAT, Clarifier, TermReview
+from src.map.lookup import EntityMap
+from src.retrieval.engine import SearchEngine
+from src.store.base import Filters
+from src.text.abbrev import AbbreviationDictionary
+
+from conftest import FakeLLM, ROOT
+from test_map import catalog, ids, put  # noqa: F401  (fixture dùng chung)
+
+KEY = "test-key"
+ABBREV = AbbreviationDictionary.load(ROOT / "data" / "dictionaries" / "synonym_dict.json")
+QUESTION = "Tìm cho tôi thông tin văn bản của XNVH2A"
+
+
+@pytest.fixture
+def mapped(store, catalog):  # noqa: F811
+    put(store, ids(1), ["Kế hoạch bảo dưỡng đoàn tàu tại depot Phú Lương, mã KTX9."], so_hieu="10/KH-ĐSHN",
+        co_quan="CÔNG TY TNHH MTV ĐƯỜNG SẮT HÀ NỘI", trich_yeu="Kế hoạch bảo dưỡng đoàn tàu Tuyến 2A",
+        kinh_gui=["Xí nghiệp Vận hành Tuyến 2A"], nam=2024, loai_vb="KH")
+    put(store, ids(2), ["Hồ sơ mật về hệ thống QZM7."], so_hieu="12/BC-ĐSHN", nam=2024, loai_vb="BC", muc_mat=1)
+    build_map(store, store.list_documents(Filters(max_muc_mat=9))[0], catalog)
+    return store
+
+
+@pytest.fixture
+def review(tmp_path):
+    return TermReview(tmp_path / "ten_cho_duyet.json")
+
+
+@pytest.fixture
+def clarifier(mapped, review):
+    return Clarifier(EntityMap(mapped), mapped, ABBREV, review, ignore=["PDF"])
+
+
+def _xn2(store) -> str:
+    return store.entities(["don_vi:XN2"])["don_vi:XN2"].ten_chuan
+
+
+def _client(store, clarifier):
+    llm = FakeLLM("Kế hoạch bảo dưỡng [1].")
+    engine = SearchEngine(store, [store], ABBREV, entity_map=clarifier.entity_map)
+    assistant = DocumentAssistant(engine, store, llm, AgentConfig(), outbound_guard=Blocklist(set()).assert_allowed)
+    return TestClient(create_app(lambda: assistant, KEY, clarifier=clarifier)), llm
+
+
+def _chat(client, *messages, email="a@hanoimetro.vn"):
+    body = {"model": "hanoi-metro-hoi-dap", "messages": [{"role": r, "content": c} for r, c in messages]}
+    resp = client.post("/v1/chat/completions", json=body,
+                       headers={"Authorization": f"Bearer {KEY}", "x-user-email": email})
+    return resp.json()["choices"][0]["message"]["content"]
+
+
+def test_unknown_abbreviation_is_asked_back_with_close_entities(mapped, clarifier):
+    client, llm = _client(mapped, clarifier)
+    reply = _chat(client, ("user", QUESTION))
+    assert reply.startswith(f"{MARKER} `XNVH2A`")
+    assert f"1. **{_xn2(mapped)}**" in reply
+    assert llm.calls == []                      # không tìm, không gọi LLM khi chưa hiểu câu hỏi
+
+
+def test_picked_option_is_used_now_and_waits_for_review(mapped, clarifier, review):
+    client, llm = _client(mapped, clarifier)
+    ask = _chat(client, ("user", QUESTION))
+    answer = _chat(client, ("user", QUESTION), ("assistant", ask), ("user", "1"))
+    assert f"{_xn2(mapped)} (XNVH2A)" in llm.calls[-1][1]
+    assert "cán bộ chuyên môn duyệt" in answer
+    (item,) = review.items()
+    assert (item["tu"], item["loai"], item["dich"], item["trang_thai"]) == ("XNVH2A", THUC_THE, "don_vi:XN2", CHO_DUYET)
+    assert item["nguoi_xac_nhan"] == ["a@hanoimetro.vn"]
+    assert "Tìm cho tôi" not in json.dumps(item, ensure_ascii=False)   # sổ không ghi nội dung câu hỏi
+
+    # câu hỏi sau trong cùng cuộc trò chuyện: không hỏi lại, không ghi thêm vào sổ
+    _chat(client, ("user", QUESTION), ("assistant", ask), ("user", "1"), ("assistant", answer),
+          ("user", "XNVH2A có văn bản nào năm 2024?"))
+    assert f"{_xn2(mapped)} (XNVH2A)" in llm.calls[-1][1]
+    assert review.items()[0]["so_lan"] == 1
+
+
+def test_confirmation_by_other_users_is_counted_not_applied(mapped, clarifier, review):
+    client, _ = _client(mapped, clarifier)
+    ask = _chat(client, ("user", QUESTION))
+    for email in ("a@hanoimetro.vn", "b@hanoimetro.vn"):
+        _chat(client, ("user", QUESTION), ("assistant", ask), ("user", "Xí nghiệp vận hành tuyến 2A"), email=email)
+    (item,) = review.items()
+    assert item["so_lan"] == 2 and item["nguoi_xac_nhan"] == ["a@hanoimetro.vn", "b@hanoimetro.vn"]
+    assert _chat(client, ("user", QUESTION), email="c@hanoimetro.vn").startswith(MARKER)   # chưa duyệt: vẫn hỏi
+
+
+def test_approved_entity_is_shared_and_rejected_is_not(mapped, clarifier, review):
+    client, llm = _client(mapped, clarifier)
+    ask = _chat(client, ("user", QUESTION))
+    _chat(client, ("user", QUESTION), ("assistant", ask), ("user", "1"))
+    item = review.items()[0]
+    review.decide(item["ma"], TU_CHOI, "duyet@hanoimetro.vn")
+    assert _chat(client, ("user", QUESTION), email="c@hanoimetro.vn").startswith(MARKER)
+    review.decide(item["ma"], DA_DUYET, "duyet@hanoimetro.vn")
+    reply = _chat(client, ("user", QUESTION), email="c@hanoimetro.vn")
+    assert not reply.startswith(MARKER)
+    assert f"{_xn2(mapped)} (XNVH2A)" in llm.calls[-1][1]
+
+
+def test_free_text_meaning_and_skip(mapped, clarifier, review):
+    client, llm = _client(mapped, clarifier)
+    q = "Quy định về hệ thống PTQX là gì"
+    ask = _chat(client, ("user", q))
+    assert ask.startswith(f"{MARKER} `PTQX`")
+    answer = _chat(client, ("user", q), ("assistant", ask), ("user", "là phần mềm theo dõi quãng xe"))
+    assert "Đã hiểu “PTQX” là phần mềm theo dõi quãng xe" in answer
+    item = review.items()[0]
+    assert (item["loai"], item["dich"]) == (VIET_TAT, "phần mềm theo dõi quãng xe")
+    turns = clarifier.handle([("user", q), ("assistant", ask), ("user", "là phần mềm theo dõi quãng xe")]).turns
+    assert turns == [("user", "Quy định về hệ thống phần mềm theo dõi quãng xe (PTQX) là gì")]
+
+    reply = _chat(client, ("user", q), ("assistant", ask), ("user", "bỏ qua"))
+    assert "đúng chữ “PTQX”" in reply
+    assert clarifier.handle([("user", q), ("assistant", ask), ("user", "bỏ qua")]).turns == [("user", q)]
+    assert review.items()[0]["so_lan"] == 2 and len(review.items()) == 1
+
+
+def test_unusable_short_reply_repeats_question(mapped, clarifier, review):
+    client, llm = _client(mapped, clarifier)
+    ask = _chat(client, ("user", QUESTION))
+    assert _chat(client, ("user", QUESTION), ("assistant", ask), ("user", "7")) == ask
+    assert llm.calls == [] and review.items() == []
+
+
+def test_known_names_codes_and_corpus_words_are_not_asked(mapped, clarifier):
+    for text in ("Văn bản của XN2A", "văn bản gửi XN 2A", "Tóm tắt 916/CV-VT&QLPT", "Hệ thống AFC",
+                 "mã KTX9 ở đâu", "gửi file PDF", "Tuyến T3 năm 2024"):
+        assert clarifier.handle([("user", text)]).ask == "", text
+
+
+def test_corpus_check_respects_what_the_user_may_see(mapped, clarifier):
+    assert mapped.term_in_corpus("QZM7", Filters(max_muc_mat=9))
+    assert clarifier.handle([("user", "hệ thống QZM7")], filters=Filters(max_muc_mat=0)).ask.startswith(MARKER)
+
+
+def test_approved_meaning_is_written_to_dictionary_and_loads(tmp_path):
+    path = tmp_path / "synonym_dict.json"
+    path.write_text((ROOT / "data" / "dictionaries" / "synonym_dict.json").read_text(encoding="utf-8"), encoding="utf-8")
+    before = len(json.loads(path.read_text(encoding="utf-8"))["entries"])
+    AbbreviationDictionary.add_approved(path, "PTQX", "phần mềm theo dõi quãng xe")
+    AbbreviationDictionary.add_approved(path, "XN", "xí nghiệp")          # mục có sẵn chưa duyệt → duyệt
+    d = AbbreviationDictionary.load(path)
+    assert d.knows("PTQX") and d.knows("XN")
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    assert len(raw["entries"]) == before + 1 and raw["_note"]
+
+
+def test_company_names_and_pasted_content_are_not_asked(clarifier):
+    for text in ("Hợp đồng với Công ty SAMAN về bảo trì", "văn bản gửi CÔNG TY SAMAN ABE VIỆT NAM",
+                 "nhà thầu ABE Co., Ltd đề nghị gì", "Liên danh QZX – KLM nộp hồ sơ chưa", "SAMAN JSC có văn bản nào"):
+        assert clarifier.handle([("user", text)]).ask == "", text
+    pasted = "Danh sách: " + " ".join(f"Dòng {i} SAMAN ABE QWX{i} trích yếu" for i in range(20))
+    assert clarifier.handle([("user", pasted)]).ask == ""
+
+
+def test_short_question_with_unknown_abbreviation_is_still_asked(clarifier):
+    assert clarifier.handle([("user", "ABE có văn bản nào năm 2024?")]).ask.startswith(f"{MARKER} `ABE`")

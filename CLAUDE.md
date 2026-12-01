@@ -1,0 +1,182 @@
+# Hanoi Metro – Trợ lý tài liệu nội bộ (hướng dẫn cho phiên Claude)
+
+Hệ thống RAG bằng Python để hỏi đáp, tóm tắt và soạn thảo trên kho văn bản nội bộ của Công ty Đường sắt Hà Nội
+(khoảng 2.915 văn bản). LibreChat gọi vào qua một gateway tương thích OpenAI. Người dùng và tài liệu đều bằng
+tiếng Việt: trả lời người dùng bằng tiếng Việt.
+
+Thư mục này **không được git theo dõi** (nằm trong repo LibreChat ở dạng untracked). Không commit trừ khi được yêu cầu.
+`AGENTS.md` ở thư mục cha là quy tắc của LibreChat (TypeScript), không áp dụng cho mã Python ở đây.
+
+Tài liệu chi tiết (đọc khi cần sâu hơn file này):
+- `docs/Luong_xu_ly_cau_hoi_tra_cuu*.docx`: luồng xử lý câu hỏi tra cứu (bản nguồn là Claude Doc
+  https://claude.ai/artifact/3uVBtLvFy14FBwvN4nm3i5)
+- `README.md`: cài đặt, ingestion, phân quyền (mục 11), enrich (12), bản đồ thực thể và hỏi lại viết tắt (13)
+- `docs/Tai_lieu_thiet_ke_he_thong_Hanoi_Metro_v1.docx`: thiết kế tổng thể
+
+## Lệnh thường dùng
+
+```bash
+# luôn dùng python của .venv (python toàn cục thiếu qdrant_client) và bật UTF-8 cho console Windows
+PYTHONIOENCODING=utf-8 .venv/Scripts/python.exe -m pytest            # unit test (tests/unit, ~190 test)
+PYTHONIOENCODING=utf-8 .venv/Scripts/python.exe -m pytest tests/unit/test_clarify.py
+.venv/Scripts/python.exe -m src.gateway.server                         # gateway http://127.0.0.1:8766/v1
+.venv/Scripts/python.exe -m src.map cho-duyet                          # sổ viết tắt chờ duyệt
+.venv/Scripts/python.exe -m src.map duyet-ten <ma> --nguoi <email> [--thuc-the <eid> | --nghia "..."]
+.venv/Scripts/python.exe -m src.map tu-choi-ten <ma> --nguoi <email>
+```
+`start_all.bat` bật Qdrant (Docker), Ollama (bge-m3) và gateway. `start_gateway.bat` tự chạy lại khi gateway dừng; `cai_tu_dong_chay.bat` đăng ký tự chạy khi đăng nhập Windows (README mục 15). Cấu hình nằm trong `.env`, mẫu ở `.env.example`,
+đọc qua `src/config.py`. Đối tượng dùng chung (store, engine, entity_map, clarifier...) dựng trong `src/runtime.py`.
+
+Lưu ý khi viết code bằng heredoc trong Bash: chuỗi `"\n"` dễ bị biến thành xuống dòng thật, gây SyntaxError.
+Sửa file Python bằng công cụ Edit.
+
+## Ba model gateway
+
+| Model | Việc | Lệnh nhanh trong hỏi đáp |
+|---|---|---|
+| `hanoi-metro-hoi-dap` | hỏi đáp có trích dẫn, hiểu câu hỏi nối tiếp | `/tomtat`, `/baocao`, `/lietke` |
+| `hanoi-metro-tom-tat` | tóm tắt một văn bản | |
+| `hanoi-metro-soan-thao` | soạn báo cáo, tờ trình, công văn | |
+
+Ngoài ra còn có MCP server `src/agent/mcp_server.py`.
+
+## Luồng một câu hỏi tra cứu (model `hanoi-metro-hoi-dap`)
+
+```
+LibreChat → [1] gateway, quyền → [2] hỏi lại từ lạ? ──có──→ trả câu hỏi "Cần làm rõ:" (không tìm, không gọi LLM)
+                                        │ không
+                                        ▼
+            [3] phân tích câu hỏi → [4] bản đồ thực thể thu hẹp phạm vi → [5] tìm lai (vector + từ khóa)
+            → [6] LLM viết câu trả lời có [n] → kiểm tra, khối Nguồn → stream SSE về LibreChat
+```
+
+**Bước 1 – Gateway** (`src/gateway/server.py`)
+- Gateway không giữ trạng thái: lịch sử hội thoại lấy từ `messages` trong mỗi request (`parse_turns`, `history_text`).
+- Xác thực bằng `GATEWAY_API_KEY`. Người hỏi nhận ra qua header `x-user-email`, và quyền ra `Filters.access`
+  (`src/access/`: phòng ban, mức mật).
+- `build_plan` chọn việc theo model hoặc lệnh nhanh, rồi tạo `Plan`. Mỗi câu hỏi chỉ gọi LLM một lần.
+- Nhật ký truy cập ghi người hỏi, model, doc_id và kết quả. **Không ghi nội dung câu hỏi.**
+
+**Bước 2 – Hỏi lại từ lạ** (`src/map/clarify.py`, `Clarifier.handle`)
+- "Viết tắt" là chữ in hoa từ 2 ký tự trở lên (`PKT`), hoặc chữ trộn số (`XNVH2A`), dài 2–15 ký tự.
+  Bỏ qua cụm có `/` như số hiệu `916/CV-VT&QLPT`.
+- Một từ chỉ bị hỏi lại khi lọt qua cả 5 cửa:
+  1. Danh sách bỏ qua (`CLARIFY_IGNORE`).
+  2. Đã được làm rõ trong cuộc trò chuyện, hoặc đã được duyệt.
+  3. Là tên gọi thực thể trong bản đồ (`EntityMap.knows`).
+  4. Có trong từ điển viết tắt đã duyệt (`AbbreviationDictionary.knows`).
+  5. Có trong phần kho người hỏi được xem (`store.term_in_corpus`, dùng FTS và có lọc quyền).
+- Khi phải hỏi lại, câu trả về mở đầu bằng `**Cần làm rõ:**` và kèm tối đa 3 gợi ý. Gợi ý lấy từ
+  `EntityMap.suggest` (difflib so dạng gộp và dạng chữ cái đầu, ngưỡng 0,6).
+- Lượt sau, bộ xử lý tìm lại marker trong lịch sử và hiểu câu trả lời của người dùng: một số thứ tự, tên thực thể,
+  nghĩa viết tự do, hoặc "bỏ qua". Nó viết lại câu hỏi gốc thành `"{nghĩa} ({từ})"`, rồi đi tiếp sang Bước 3.
+- Nghĩa người dùng cung cấp chỉ áp dụng ngay cho cuộc trò chuyện đó. Nó được ghi vào sổ
+  `data/map/ten_cho_duyet.json` (không ghi câu hỏi) để cán bộ duyệt.
+- Sau khi duyệt:
+  - một thực thể được ghi vào `entity_aliases` với nguồn `duyet`;
+  - một nghĩa được ghi vào `data/dictionaries/synonym_dict.json` bằng `add_approved`. Hàm này giữ kiểu xuống dòng CRLF.
+- Nguyên tắc: **không đoán nghĩa của từ lạ.** Đây là lý do không dùng vector để tra từ ở bước này.
+- Không hỏi lại khi: tin nhắn dài hơn `CLARIFY_MAX_WORDS` (40 từ, tức là nội dung dán vào), hoặc từ nằm trong cụm tên
+  tổ chức ("Công ty SAMAN", "CÔNG TY SAMAN ABE", "ABE Co., Ltd", "Liên danh A – B"); xem `_org_name`.
+
+**Bước 3 – Phân tích câu hỏi** (`src/retrieval/query.py`, `parse_query` → `ParsedQuery`)
+- Tách ra số hiệu và mã, các thuật ngữ, loại văn bản, năm, và ý định liệt kê.
+- Mở rộng viết tắt theo hai chiều bằng từ điển, chỉ dùng mục đã duyệt (`src/text/abbrev.py`). Ví dụ AFC ↔
+  "hệ thống thu soát vé tự động". Phần mở rộng được nối vào câu dùng để tìm, còn nội dung đã lập chỉ mục không bị sửa.
+
+**Bước 4 – Bản đồ thực thể** (`src/map/lookup.py`, `catalog.py`, `build.py`)
+- `alias_key`: bỏ dấu, chuyển chữ thường, chỉ giữ chữ và số. `AliasMatcher` tìm khớp dài nhất, không chồng nhau.
+- Chỉ nhận khóa đủ đặc trưng: từ 2 từ trở lên, hoặc 1 từ dài từ 4 ký tự, hoặc dài từ 3 ký tự và có chữ số.
+  Ví dụ `XN2A` → `don_vi:XN2`.
+- Gợi ý vai trò lấy từ chữ đứng trước hoặc sau tên ("gửi", "của", ...). Thực thể con được tính vào.
+  Nhiều thực thể thì lấy giao các tập văn bản.
+- Ra một tập `doc_ids` làm **phạm vi ưu tiên**. Tập lớn hơn `ENTITY_MAP_MAX_DOCS` (1500) bị coi là quá rộng và bỏ qua.
+- Danh mục tên gọi nằm trong `config/map/` và bảng `entity_aliases` (SQLite), nạp lại mỗi 5 phút.
+
+**Bước 5 – Tìm lai** (`src/retrieval/engine.py`, `SearchEngine.search`)
+- Lượt 1 tìm trong phạm vi bản đồ. Lượt 2 tìm trên toàn kho để bù cho đủ k=8.
+- Hai nhánh tìm:
+  - Nhánh vector: Qdrant, bge-m3 dense 1024 chiều kèm sparse.
+  - Nhánh từ khóa (`KEYWORD_BACKEND=sqlite`): khớp mã chính xác, rồi FTS BM25 (tiêu đề hệ số 3),
+    rồi số hiệu gần đúng (từ 0,8).
+- Gộp kết quả bằng RRF (`RRF_K`=60). Sau đó:
+  - xếp theo tầng mã;
+  - chèn văn bản có bằng chứng về đơn vị sở hữu;
+  - giữ tối đa 3 đoạn cho mỗi văn bản;
+  - với cặp bản Việt/Anh thì ưu tiên bản tiếng Việt.
+- Mở rộng đoạn cha cho 6 kết quả đầu (`SEARCH_PARENT_EXPAND`). Chưa cài reranker.
+- Mọi truy vấn đều mang `Filters` gồm quyền, mức mật và năm. Không bao giờ bỏ qua bộ lọc quyền.
+
+**Bước 6 – Viết câu trả lời** (`src/agent/assistant.py`, `prompts.py`, `llm.py`)
+- `build_context` đánh số [n] theo từng văn bản, ngân sách 6000 token (`AGENT_CONTEXT_BUDGET_TOKENS`).
+- Prompt `ANSWER_SYSTEM`: chỉ trả lời từ ngữ cảnh, trích dẫn [n], nói rõ khi không có thông tin.
+- Khi LLM là dịch vụ ngoài, bộ chặn danh sách đen (`Blocklist.assert_allowed`) chạy trước khi gửi.
+- Sau khi có câu trả lời:
+  - `cited_sources` chỉ giữ những nguồn được trích;
+  - liên kết mở tài liệu gốc được ký, sống 24 giờ;
+  - `unsupported_facts` cảnh báo số liệu không có trong ngữ cảnh;
+  - ghi chú được nối vào cuối.
+- Gateway stream SSE. Với plan trả thẳng (`Plan.direct`), ghi chú được nối bằng `_with_notes`.
+
+## Tin nhắn có file đính kèm (`src/files/`, README mục 14)
+
+LibreChat (`fileConfig` trong `librechat.yaml`, bắt buộc có `defaultLLMDeliveryPath.fallback: provider`, nếu không XLSX bị trích thành chữ) gửi file dạng phần nội dung
+`{"type":"file","file":{"filename","file_data":"data:<mime>;base64,..."}}`. Trong `chat()`, `parse_messages` tách phần chữ
+và phần file. `file_reply` chạy **trước** `build_plan`. Nếu nó trả `None`, câu hỏi đi theo luồng 6 bước như thường.
+
+- **1 PDF/DOCX** → `ReviewFlow` (`src/files/review.py`), gọi LLM nhiều lượt:
+  1. rút dàn ý dạng JSON;
+  2. tra chính xác các số hiệu được viện dẫn;
+  3. với mỗi mục: `engine.search` rồi LLM đối chiếu;
+  4. LLM viết ý kiến tổng hợp.
+
+  `SourceRegistry` đánh số [n] chung cho cả câu trả lời. File mật (dấu "MẬT", thẻ `#mat`, md5 trong danh sách chặn)
+  không được gửi tới LLM bên ngoài.
+- **2 XLSX** → `ExcelFlow` (`excel_flow.py`, lõi trong `excel.py`): ghép cột qua 4 tầng, rồi trả bảng xác nhận.
+  - Tin xác nhận mở đầu bằng `**Xác nhận ghép cột:**` và có dòng `Mã xử lý: \`d=<fid> m=<fid> | <plan code>\``.
+    Lượt sau dựng lại cách ghép từ dòng đó, vì gateway không giữ trạng thái.
+  - Code ghi file. LLM chỉ đề xuất ghép cột ở tầng 4, không bao giờ chép dữ liệu.
+- File tạm nằm trong `UploadStore` (`UPLOAD_DIR`, thư mục theo `principal.user_key`). Liên kết tải về là
+  `/tep/<fid>/<tên>`, ký bằng `FileLinks` theo người dùng và hạn dùng.
+- PDF scan: `src/files/scan.py` (`UPLOAD_OCR=vlm`). Soát dấu mật bằng RapidOCR trên máy TRƯỚC khi gửi ảnh ra VLM đám mây.
+- Mọi lần gửi nội dung ra LLM đều đi qua `assistant._check_outbound`, truyền vào cả md5 của file gửi lên.
+
+## Bất biến và bẫy
+
+- Không bao giờ để bước nào làm mất quyền: `term_in_corpus`, tìm kiếm, liệt kê và liên kết mở file đều lọc theo
+  `Filters.access`. Trong `_filter_sql`, mệnh đề `EXISTS` trên `doc_access` phải ghi rõ cột ngoài (`d.doc_id`).
+  Ghi trơn `doc_id` thì điều kiện luôn đúng, dẫn tới lộ văn bản.
+- Không ghi nội dung câu hỏi vào nhật ký hay sổ duyệt.
+- Từ điển chỉ dùng mục `approved: true`. Nghĩa mới cần khởi động lại gateway mới vào bước mở rộng;
+  thực thể mới có hiệu lực ngay qua cache mtime.
+- Test dùng dữ liệu giả. Tên chuẩn của thực thể lấy từ store (ví dụ `_xn2(store)` trong `test_clarify.py`), không viết cứng.
+- Tra viết tắt dùng khóa chính xác (bộ nhớ hoặc SQL), không dùng vector. Vector chỉ dùng ở Bước 5, khi đã biết nghĩa.
+- Giữ SQLite (sau này PostgreSQL, `src/store/postgres.py`). `src/store/mongo_map.py` chỉ để benchmark,
+  không phải hướng chính.
+
+## Giới hạn đã biết
+
+- Hỏi lại từ lạ mới áp dụng cho `hanoi-metro-hoi-dap` với store SQLite. Chưa áp dụng cho `/lietke`, tóm tắt,
+  soạn thảo và MCP.
+- Ghi đồng thời vào `ten_cho_duyet.json` có thể mất một lượt đếm. Muốn sửa thì chuyển sổ sang bảng SQLite.
+- Từ viết tắt tiếng Anh in hoa không có trong kho vẫn bị hỏi lại, trừ khi được thêm vào `CLARIFY_IGNORE`.
+- Bản đồ còn vài thực thể trùng do tự gom (ví dụ quanh XN2). Gộp lại bằng `python -m src.map gop`.
+- File đính kèm:
+  - chưa thử trên giao diện LibreChat thật: xem LibreChat có gửi lại file của tin nhắn cũ không (nếu không,
+    file được lấy từ `UploadStore`);
+  - chưa có bộ dữ liệu thật để đo (bước 4 của lộ trình trong tài liệu thiết kế).
+
+## Đo thử (`src/eval/`, kết quả trong `data/eval/` và mục "Kết quả đo thử" của tài liệu thiết kế)
+
+```bash
+# cần Qdrant (Docker: hanoi_metro_qdrant) + Ollama bge-m3; hai lệnh có LLM tốn lượt gọi API
+.venv/Scripts/python.exe -m src.eval.gen_questions --n 60      # 180 câu TỰ SINH từ metadata (gọi LLM)
+.venv/Scripts/python.exe -m src.eval.excel_eval                # 15 ca Excel, 3 cấu hình ghép cột (gọi LLM)
+.venv/Scripts/python.exe -m src.eval.review_eval --n 6         # phân tích văn bản, LLM giám khảo (~200 lượt LLM)
+```
+Đo tìm kiếm: `run_bakeoff(rt.engine, load_questions(...), MAP_CONFIGS)` trong `src/eval/bakeoff.py`.
+Kết quả lần 1 (01/12/2026):
+- Lai và vector ngang nhau. Câu diễn đạt khác chữ mới đạt khoảng 40% R@5.
+- Chỉnh `RRF_WEIGHTS` chỉ thay đổi trong sai số, nên mặc định vẫn để trống.
+- Excel ghép đúng 97% số cột, không có lỗi im lặng.
+- Câu hỏi đo là câu tự sinh. Phải có bộ câu hỏi thật trước khi đổi cấu hình tìm kiếm.

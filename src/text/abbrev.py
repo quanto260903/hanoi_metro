@@ -6,6 +6,7 @@ nên khi từ điển cập nhật không phải đánh chỉ mục lại.
 """
 
 import json
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -51,6 +52,9 @@ class AbbreviationDictionary:
         entries = [AbbreviationEntry(**item) for item in raw.get("entries", [])]
         return cls(entries, approved_only)
 
+    def knows(self, abbr: str) -> bool:
+        return abbr.upper() in self._by_abbr
+
     def expand(self, query: str) -> List[Expansion]:
         """Tìm các viết tắt và dạng đầy đủ có trong câu hỏi, trả về cụm tương đương để OR khi tìm kiếm."""
         result: List[Expansion] = []
@@ -68,6 +72,28 @@ class AbbreviationDictionary:
                         result.append(Expansion(matched=full, alternatives=[e.abbr]))
                         break
         return result
+
+    @staticmethod
+    def add_approved(path: Path, abbr: str, expansion: str, domain: str = "chung") -> None:
+        """Thêm (hoặc duyệt) một nghĩa vào file từ điển, giữ nguyên dạng một mục mỗi dòng. Có hiệu lực khi khởi động lại."""
+        path = Path(path)
+        original = path.read_bytes().decode("utf-8") if path.exists() else ""
+        nl = "\r\n" if "\r\n" in original else "\n"
+        raw = json.loads(original) if original else {"entries": []}
+        entries = raw.setdefault("entries", [])
+        entry = next((e for e in entries if e.get("abbr", "").upper() == abbr.upper()
+                      and fold(expansion) in [fold(x) for x in e.get("expansions", [])]), None)
+        if entry is None:
+            entries.append({"abbr": abbr, "expansions": [expansion], "domain": domain, "approved": True})
+        else:
+            entry["approved"] = True
+        head = {k: v for k, v in raw.items() if k != "entries"}
+        lines = [f"  {json.dumps(k, ensure_ascii=False)}: {json.dumps(v, ensure_ascii=False)}," for k, v in head.items()]
+        body = f",{nl}".join(f"    {json.dumps(e, ensure_ascii=False)}" for e in entries)
+        text = nl.join(["{", *lines, '  "entries": [', body, "  ]", "}", ""])
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text(text, encoding="utf-8", newline="")
+        os.replace(tmp, path)
 
     @classmethod
     def mine_candidates(cls, text: str) -> List[Tuple[str, str]]:

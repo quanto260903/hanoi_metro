@@ -1,0 +1,76 @@
+# Danh mục 17 lĩnh vực (bản đồ thực thể, tiêu chí 24–25). Theo bản đề xuất trình duyệt
+# "Schema bản đồ dữ liệu v1, danh mục lĩnh vực và mức nhạy cảm"; sửa ở đây khi lãnh đạo duyệt khác.
+#
+#   don_vi  : đơn vị đầu mối (mã trong config/access/phong_ban.yaml). Đổi cơ cấu tổ chức chỉ sửa dòng này,
+#             không phải chạy lại bản đồ cho văn bản.
+#   tu_khoa : từ khóa (không dấu cũng được) để GỢI Ý lĩnh vực theo trích yếu / tên file (nguồn luat, độ tin cậy thấp).
+
+linh_vuc:
+  LV01:
+    ten: Quản trị, điều hành
+    don_vi: [BDH]
+    tu_khoa: [hội đồng thành viên, HĐTV, nghị quyết, điều lệ, kiểm soát viên, chủ sở hữu, quy chế tổ chức và hoạt động, giao ban, chỉ đạo điều hành]
+  LV02:
+    ten: Hành chính, văn thư
+    don_vi: [VP]
+    tu_khoa: [văn thư, lưu trữ, con dấu, văn phòng phẩm, hội nghị, lễ tân, xe công vụ, tiếp công dân, công cụ dụng cụ]
+  LV03:
+    ten: An ninh, PCCC, y tế
+    don_vi: [VP]
+    tu_khoa: [an ninh trật tự, phòng cháy chữa cháy, PCCC, cứu nạn cứu hộ, y tế, sơ cấp cứu, dịch bệnh, bảo vệ]
+  LV04:
+    ten: Tổ chức, nhân sự, tiền lương
+    don_vi: [TCNS]
+    tu_khoa: [tổ chức cán bộ, nhân sự, tuyển dụng, tiền lương, quỹ lương, nâng lương, hợp đồng lao động, bảo hiểm xã hội, BHXH, bổ nhiệm, điều động, kỷ luật, định biên, quy hoạch cán bộ, chế độ chính sách]
+  LV05:
+    ten: Đào tạo, thi đua khen thưởng
+    don_vi: [TCNS]
+    tu_khoa: [đào tạo, bồi dưỡng, sát hạch, chứng chỉ, thi đua, khen thưởng, danh hiệu]
+  LV06:
+    ten: Tài chính, kế toán
+    don_vi: [TCKT]
+    tu_khoa: [tài chính, kế toán, hạch toán, quyết toán, thuế, ngân sách, báo cáo tài chính, kiểm toán, công nợ, tạm ứng, vốn điều lệ, khấu hao, hóa đơn, trợ giá]
+  LV07:
+    ten: Kế hoạch, đầu tư
+    don_vi: [KHDA]
+    tu_khoa: [kế hoạch sản xuất kinh doanh, kế hoạch đầu tư, dự án đầu tư, chủ trương đầu tư, tổng mức đầu tư, chiến lược phát triển, đặt hàng, kế hoạch năm]
+  LV08:
+    ten: Đấu thầu, hợp đồng, định mức
+    don_vi: [KHDA]
+    tu_khoa: [đấu thầu, lựa chọn nhà thầu, hồ sơ mời thầu, gói thầu, hợp đồng, định mức, đơn giá, dự toán, nghiệm thu thanh toán]
+  LV09:
+    ten: An toàn giao thông, sự cố
+    don_vi: [ATCL]
+    tu_khoa: [an toàn giao thông, trật tự an toàn, sự cố, tai nạn, điều tra sự cố, ứng phó sự cố, diễn tập, an toàn chạy tàu]
+  LV10:
+    ten: Chất lượng, an toàn lao động, môi trường
+    don_vi: [ATCL]
+    tu_khoa: [chất lượng, ISO, an toàn lao động, vệ sinh lao động, bảo hộ lao động, môi trường, quan trắc]
+  LV11:
+    ten: Vận tải, chạy tàu
+    don_vi: [VTQLPT, XN2, XN3]
+    tu_khoa: [vận tải, chạy tàu, biểu đồ chạy tàu, điều độ, lái tàu, khai thác vận hành, giờ chạy tàu, hành khách]
+  LV12:
+    ten: Phương tiện, đoàn tàu, depot
+    don_vi: [VTQLPT, XN2, XN3]
+    tu_khoa: [đoàn tàu, phương tiện, toa xe, depot, bảo dưỡng đoàn tàu, sửa chữa đoàn tàu, đăng kiểm, rolling stock]
+  LV13:
+    ten: Vé, AFC
+    don_vi: [VTQLPT, KD]
+    tu_khoa: [vé, AFC, soát vé, thẻ vé, giá vé, vé tháng, thanh toán vé, cổng soát vé]
+  LV14:
+    ten: Kết cấu hạ tầng, bảo trì
+    don_vi: [QLCSHT, XNBT]
+    tu_khoa: [kết cấu hạ tầng, bảo trì, cầu cạn, đường ray, công trình, nhà ga, sửa chữa công trình, quan trắc lún]
+  LV15:
+    ten: Cấp điện, thông tin tín hiệu, thiết bị nhà ga
+    don_vi: [QLCSHT, XNBT]
+    tu_khoa: [cấp điện, trạm điện, thông tin tín hiệu, tín hiệu, SCADA, thang máy, thang cuốn, điều hòa, thiết bị nhà ga, PSD, cửa chắn sân ga]
+  LV16:
+    ten: Kinh doanh, dịch vụ khách hàng
+    don_vi: [KD]
+    tu_khoa: [kinh doanh, dịch vụ khách hàng, quảng cáo, cho thuê mặt bằng, khai thác thương mại, chăm sóc khách hàng, khiếu nại hành khách, truyền thông]
+  LV17:
+    ten: Đối ngoại, hợp tác quốc tế
+    don_vi: [KD]
+    tu_khoa: [đối ngoại, hợp tác quốc tế, đoàn công tác, đoàn ra, đoàn vào, nhà tài trợ, ODA, tham quan]

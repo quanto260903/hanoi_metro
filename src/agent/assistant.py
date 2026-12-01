@@ -309,6 +309,8 @@ class DocumentAssistant:
                  search_query: Optional[str] = None) -> "Plan":
         res = self.engine.search(search_query or question, filters)
         notes = [f"Nhánh tìm kiếm '{b}' đang lỗi; kết quả chỉ từ nhánh còn lại." for b in res.degraded]
+        if res.map_scope is not None and res.map_scope.doc_ids and not res.map_scope.too_broad:
+            notes.append(f"Bản đồ thực thể: ưu tiên văn bản liên quan {res.map_scope.describe()}.")
         if res.query.listing and res.listing:
             docs, total = res.listing
             return Plan(direct=format_listing(docs, total), notes=notes)

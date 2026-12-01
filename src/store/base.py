@@ -5,11 +5,13 @@ Qdrant, PostgreSQL, SQLite (thử nghiệm) đều cài đặt cùng một giao 
 nên gộp RRF giống nhau cho mọi hệ và đổi nhánh từ khóa chỉ là thay một module.
 """
 
+import re
 from dataclasses import dataclass, field
 from typing import Dict, FrozenSet, List, Optional, Protocol, Sequence, Tuple
 
 from src.indexing.models import Chunk, DocRecord, ParentSection
 from src.text.abbrev import Expansion
+from src.text.normalize import fold
 
 
 @dataclass(frozen=True)
@@ -100,6 +102,43 @@ class DocTask:
     trang: Optional[int] = None
     nguon: str = NGUON_AI
     doc_id: str = ""
+
+
+ENTITY_TYPES = ("co_quan", "don_vi", "nguoi", "linh_vuc", "tuyen", "dia_diem", "du_an", "su_kien")
+ENTITY_ROLES = ("ban_hanh", "chu_quan", "dia_danh", "nguoi_ky", "gui", "soan_thao", "noi_nhan", "de_biet",
+                "linh_vuc_chinh", "linh_vuc_lien_quan", "chu_tri", "phoi_hop", "thuoc_tuyen", "thuoc_du_an", "nhac_toi")
+MUC_NHAY_CAM = ("M0", "M1", "M2", "M3")   # chung / nội bộ theo lĩnh vực (mặc định) / hạn chế / dữ liệu cá nhân
+
+
+def alias_key(name: str) -> str:
+    """Khóa so khớp tên thực thể: bỏ dấu, chữ thường, chỉ giữ chữ và số ("Sở GTVT," → "so gtvt")."""
+    return " ".join(re.findall(r"[0-9a-z]+", fold(name)))
+
+
+@dataclass
+class Entity:
+    """Một thực thể dùng chung giữa nhiều văn bản (bảng entities): cơ quan, đơn vị, người, lĩnh vực, tuyến…"""
+    entity_id: str
+    loai: str                                 # một trong ENTITY_TYPES
+    ten_chuan: str
+    ma: str = ""                              # mã nghiệp vụ: XN3, LV12, PIC-…
+    cha_id: str = ""                          # thực thể cha (ga thuộc tuyến, dự án thuộc tuyến)
+    con_hieu_luc: bool = True
+    aliases: List[str] = field(default_factory=list)   # cách viết khác (khi ghi; khi đọc ra thì rỗng)
+
+
+@dataclass
+class DocEntity:
+    """Cạnh văn bản — vai trò — thực thể (bảng doc_entities)."""
+    entity_id: str
+    vai_tro: str                              # một trong ENTITY_ROLES
+    chi_tiet: str = ""                        # chức vụ người ký, "để biết"…
+    trang: Optional[int] = None
+    nguon: str = NGUON_LUAT
+    do_tin_cay: str = ""
+    phien_ban_bo_trich: str = ""
+    nguoi_duyet: str = ""
+    doc_id: str = ""                          # điền khi đọc ra
 
 
 def access_allows(scope: Optional[AccessScope], doc_id: str, labels: Sequence[str]) -> bool:

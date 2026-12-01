@@ -51,6 +51,26 @@ CREATE INDEX IF NOT EXISTS ix_chunks_codes ON chunks USING gin (ma_trich_xuat);
 CREATE INDEX IF NOT EXISTS ix_chunks_doc ON chunks (doc_id, seq);
 CREATE INDEX IF NOT EXISTS ix_documents_so_hieu_trgm ON documents USING gin (so_hieu_norm gin_trgm_ops);
 CREATE INDEX IF NOT EXISTS ix_documents_date ON documents (ngay_ban_hanh, loai_vb);
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS huong text;
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS muc_nhay_cam text;
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS trang_thai_hieu_luc text;
+CREATE TABLE IF NOT EXISTS entities (
+  entity_id text PRIMARY KEY, loai text NOT NULL, ten_chuan text NOT NULL, ten_fold text NOT NULL, ma text,
+  cha_id text, con_hieu_luc smallint DEFAULT 1, cap_nhat timestamptz
+);
+CREATE INDEX IF NOT EXISTS ix_entities_loai ON entities (loai, ten_fold);
+CREATE INDEX IF NOT EXISTS ix_entities_cha ON entities (cha_id);
+CREATE TABLE IF NOT EXISTS entity_aliases (
+  alias_fold text NOT NULL, entity_id text NOT NULL, alias text, nguon text NOT NULL, nguoi_duyet text,
+  PRIMARY KEY (alias_fold, entity_id)
+);
+CREATE TABLE IF NOT EXISTS doc_entities (
+  doc_id char(32) NOT NULL, entity_id text NOT NULL, vai_tro text NOT NULL, chi_tiet text, trang int,
+  nguon text NOT NULL, do_tin_cay text, phien_ban_bo_trich text, nguoi_duyet text,
+  PRIMARY KEY (doc_id, entity_id, vai_tro)
+);
+CREATE INDEX IF NOT EXISTS ix_doc_entities_entity ON doc_entities (entity_id, vai_tro, doc_id);
+CREATE INDEX IF NOT EXISTS ix_doc_entities_doc ON doc_entities (doc_id);
 """
 
 
@@ -262,3 +282,7 @@ class PostgresStore:
 
     set_doc_fields = doc_fields = set_doc_relations = doc_relations = relations_to = _enrich_missing
     set_doc_tasks = doc_tasks = _enrich_missing
+    # Bản đồ thực thể (src.map): bảng đã tạo ở _SCHEMA; các hàm đọc/ghi mới có trên SQLite.
+    upsert_entities = add_alias = merge_entities = entities = entity_aliases = find_entities = _enrich_missing
+    set_doc_entities = doc_entities = docs_for_entities = entity_doc_counts = _enrich_missing
+    set_doc_map_columns = doc_map_columns = map_stats = prune_entities = _enrich_missing

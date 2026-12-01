@@ -66,8 +66,29 @@ class Runtime:
             abbrev=AbbreviationDictionary.load(r.synonym_dict_path),
             reranker=self._reranker(),
             config=SearchConfig(rrf_k=r.rrf_k, branch_k=r.branch_k, max_per_doc=r.max_chunks_per_doc,
-                                final_k=r.final_k, parent_expand=r.parent_expand),
+                                final_k=r.final_k, parent_expand=r.parent_expand, weights=parse_weights(r.rrf_weights)),
+            entity_map=self.entity_map,
         )
+
+    @cached_property
+    def entity_map(self):
+        """Bản đồ thực thể (src.map); hiện chỉ có trên kho SQLite."""
+        r = self.settings.retrieval
+        if not r.entity_map or r.keyword_backend == "postgres":
+            return None
+        from src.map.lookup import EntityMap
+        return EntityMap(self.store, max_docs=r.map_max_docs)
+
+    @cached_property
+    def clarifier(self):
+        """Hỏi lại viết tắt lạ (src.map.clarify); cần bản đồ thực thể nên hiện chỉ có trên kho SQLite."""
+        r = self.settings.retrieval
+        if not r.clarify_terms or self.entity_map is None:
+            return None
+        from src.map.clarify import Clarifier, TermReview
+        return Clarifier(self.entity_map, self.store, self.engine.abbrev, TermReview(r.term_review_path),
+                         suggestions=r.clarify_suggestions, ignore=r.clarify_ignore.split(","),
+                         max_words=r.clarify_max_words)
 
     def _reranker(self) -> Optional[object]:
         mode = self.settings.retrieval.rerank.lower()
@@ -103,3 +124,15 @@ class Runtime:
 
 def build_runtime(app_settings: Optional[AppSettings] = None) -> Runtime:
     return Runtime(app_settings or default_settings)
+
+
+def parse_weights(text: str) -> dict:
+    """'keyword=0.5, vector=1' → {'keyword': 0.5, 'vector': 1.0}; mục sai bị bỏ qua."""
+    out = {}
+    for item in (text or "").split(","):
+        name, _, value = item.partition("=")
+        try:
+            out[name.strip()] = float(value)
+        except ValueError:
+            continue
+    return {k: v for k, v in out.items() if k}

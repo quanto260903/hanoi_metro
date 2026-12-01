@@ -1,0 +1,19 @@
+# Từ điển tên cột Excel: mỗi nhóm là các tên gọi khác nhau của cùng một cột.
+# Dùng ở tầng 2 khi ghép cột file nguồn với file mẫu (src/files/excel.py). So khớp sau khi bỏ dấu, chữ thường,
+# bỏ dấu câu và khoảng trắng, nên "Số hiệu", "so hieu", "SỐ HIỆU:" là một.
+# Cán bộ phụ trách bổ sung nhóm mới khi gặp tên cột chưa ghép được.
+nhom:
+  - [Số hiệu, Số văn bản, Số ký hiệu, Số/ký hiệu, Số hiệu văn bản, Ký hiệu, Số VB]
+  - [Ngày ban hành, Ngày văn bản, Ngày ký, Ngày VB, Ngày tháng]
+  - [Trích yếu, Trích yếu nội dung, Nội dung, Tên văn bản, Tiêu đề, Về việc]
+  - [Đơn vị, Phòng ban, Đơn vị thực hiện, Đơn vị chủ trì, Bộ phận, ĐV]
+  - [Cơ quan ban hành, Nơi ban hành, Đơn vị ban hành, Nơi gửi, Cơ quan gửi]
+  - [Người ký, Người duyệt, Lãnh đạo ký]
+  - [Loại văn bản, Loại VB, Hình thức văn bản]
+  - [Họ và tên, Họ tên, Tên cán bộ, Tên nhân viên, Người thực hiện]
+  - [Số lượng, SL, Khối lượng]
+  - [Đơn giá, Giá đơn vị]
+  - [Thành tiền, Số tiền, Giá trị, Kinh phí, Tổng tiền]
+  - [Ghi chú, Chú thích, Ghi chú khác]
+  - [Thời hạn, Hạn hoàn thành, Hạn xử lý, Deadline]
+  - [Trạng thái, Tình trạng, Tiến độ]

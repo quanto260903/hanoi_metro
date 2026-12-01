@@ -24,6 +24,15 @@ CONFIGS: Dict[str, Optional[List[str]]] = {
     "C4-hybrid": None,
 }
 
+# Đo riêng tác dụng của bản đồ thực thể: cùng cấu hình lai, một lần tắt bản đồ, một lần bật (src.map)
+MAP_CONFIGS: Dict[str, Optional[List[str]]] = {
+    "C1-vector": ["vector"],
+    "C2-keyword": ["keyword"],
+    "C4-hybrid-khong-ban-do": None,
+    "C5-hybrid-co-ban-do": None,
+}
+NO_MAP_SUFFIX = "-khong-ban-do"
+
 
 @dataclass
 class Question:
@@ -67,8 +76,11 @@ def first_hit(evidence: Sequence[Evidence], answers: List[Dict]) -> Optional[int
 
 def run_bakeoff(engine: SearchEngine, questions: List[Question], configs: Dict[str, Optional[List[str]]] = CONFIGS) -> Dict[str, Dict[str, Score]]:
     results: Dict[str, Dict[str, Score]] = {}
+    saved_map = engine.entity_map
     for name, branches in configs.items():
         per_type: Dict[str, Score] = {}
+        # C1/C2 tắt bản đồ để đo đúng từng nhánh; cấu hình "-khong-ban-do" cũng tắt
+        engine.entity_map = saved_map if name.startswith("C5") or (name == "C4-hybrid") else None
         for q in questions:
             res = engine.search(q.question, k=10, branches=branches)
             pos = first_hit(res.evidence, q.answers)
@@ -79,6 +91,7 @@ def run_bakeoff(engine: SearchEngine, questions: List[Question], configs: Dict[s
                 s.rr.append(1.0 / pos if pos else 0.0)
                 s.latency.append(res.latency_ms)
         results[name] = per_type
+    engine.entity_map = saved_map
     return results
 
 

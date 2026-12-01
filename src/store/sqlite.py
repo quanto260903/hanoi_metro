@@ -16,7 +16,8 @@ from pathlib import Path
 from typing import Dict, Iterator, List, Optional, Sequence, Tuple
 
 from src.indexing.models import Chunk, DocRecord, ParentSection
-from src.store.base import DocField, DocRelation, DocTask, Filters, ParsedQuery, Ranked, nguon_rank
+from src.store.base import (NGUON_DUYET, NGUON_LUAT, DocEntity, DocField, DocRelation, DocTask, Entity, Filters,
+                            ParsedQuery, Ranked, alias_key, nguon_rank)
 from src.text.codes import normalize_code
 from src.text.normalize import content_terms, fold
 
@@ -62,7 +63,30 @@ CREATE INDEX IF NOT EXISTS ix_doc_tasks_phong ON doc_tasks (phong, han);
 CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
     chunk_id UNINDEXED, head, body, tokenize = 'unicode61 remove_diacritics 2'
 );
+CREATE TABLE IF NOT EXISTS entities (
+    entity_id TEXT PRIMARY KEY, loai TEXT NOT NULL, ten_chuan TEXT NOT NULL, ten_fold TEXT NOT NULL, ma TEXT,
+    cha_id TEXT, con_hieu_luc INTEGER DEFAULT 1, cap_nhat TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_entities_loai ON entities (loai, ten_fold);
+CREATE INDEX IF NOT EXISTS ix_entities_cha ON entities (cha_id);
+CREATE INDEX IF NOT EXISTS ix_entities_ten ON entities (ten_fold);
+CREATE TABLE IF NOT EXISTS entity_aliases (
+    alias_fold TEXT NOT NULL, entity_id TEXT NOT NULL, alias TEXT, nguon TEXT NOT NULL, nguoi_duyet TEXT,
+    PRIMARY KEY (alias_fold, entity_id)
+);
+CREATE TABLE IF NOT EXISTS doc_entities (
+    doc_id TEXT NOT NULL, entity_id TEXT NOT NULL, vai_tro TEXT NOT NULL, chi_tiet TEXT, trang INTEGER,
+    nguon TEXT NOT NULL, do_tin_cay TEXT, phien_ban_bo_trich TEXT, nguoi_duyet TEXT,
+    PRIMARY KEY (doc_id, entity_id, vai_tro)
+);
+CREATE INDEX IF NOT EXISTS ix_doc_entities_entity ON doc_entities (entity_id, vai_tro, doc_id);
+CREATE INDEX IF NOT EXISTS ix_doc_entities_doc ON doc_entities (doc_id);
 """
+
+# Cột thêm cho documents (bản đồ thực thể): kho cũ được bổ sung khi mở, không phải nạp lại văn bản
+_DOC_MAP_COLUMNS = ("huong", "muc_nhay_cam", "trang_thai_hieu_luc")
+_DOC_COLUMNS = ("doc_id", "source_file", "so_hieu", "so_hieu_norm", "ngay_ban_hanh", "nam", "loai_vb", "don_vi",
+                "ho_so", "lang", "pair_id", "muc_mat", "meta_fold", "meta_json", "chunker_version", "indexed_at")
 
 def _fts_quote(text: str) -> str:
     return '"' + fold(text).replace('"', '""') + '"'
@@ -80,6 +104,10 @@ class SQLiteStore:
         self._so_hieu_cache: Optional[List[Tuple[str, str]]] = None
         with self._conn() as c:
             c.executescript(_SCHEMA)
+            have = {r[1] for r in c.execute("PRAGMA table_info(documents)")}
+            for col in _DOC_MAP_COLUMNS:
+                if col not in have:
+                    c.execute(f"ALTER TABLE documents ADD COLUMN {col} TEXT")
 
     @contextmanager
     def _conn(self) -> Iterator[sqlite3.Connection]:
@@ -95,14 +123,18 @@ class SQLiteStore:
     # ------------------------------------------------------------------ ghi
     def upsert_document(self, doc: DocRecord, parents: Sequence[ParentSection], chunks: Sequence[Chunk]) -> None:
         with self._write_lock, self._conn() as c:
+            kept = c.execute(f"SELECT {', '.join(_DOC_MAP_COLUMNS)} FROM documents WHERE doc_id = ?", (doc.doc_id,)).fetchone()
             self._delete(c, doc.doc_id)
             c.execute(
-                "INSERT INTO documents VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                f"INSERT INTO documents ({', '.join(_DOC_COLUMNS)}) VALUES ({','.join('?' * len(_DOC_COLUMNS))})",
                 (doc.doc_id, doc.source_file, doc.so_hieu, normalize_code(doc.so_hieu) if doc.so_hieu else "",
                  doc.ngay_ban_hanh or None, doc.nam, doc.loai_vb, doc.don_vi, doc.ho_so, doc.lang, doc.pair_id,
                  doc.muc_mat, fold(" ".join([doc.so_hieu, doc.trich_yeu, doc.title, doc.source_file])),
                  json.dumps(doc.to_dict(), ensure_ascii=False), doc.chunker_version, datetime.now().isoformat(timespec="seconds")),
             )
+            if kept is not None:      # nạp lại văn bản không xóa giá trị bản đồ đã tính
+                c.execute(f"UPDATE documents SET {', '.join(f'{k} = ?' for k in _DOC_MAP_COLUMNS)} WHERE doc_id = ?",
+                          (*tuple(kept), doc.doc_id))
             c.executemany(
                 "INSERT INTO parents VALUES (?,?,?,?,?,?)",
                 [(p.parent_id, p.doc_id, p.breadcrumb, p.text, p.page_from, p.page_to) for p in parents],
@@ -125,6 +157,7 @@ class SQLiteStore:
     def delete_document(self, doc_id: str) -> None:
         with self._write_lock, self._conn() as c:
             self._delete(c, doc_id)
+            c.execute("DELETE FROM doc_entities WHERE doc_id = ?", (doc_id,))   # văn bản rời kho (vd bị chặn) rời cả bản đồ
         self._so_hieu_cache = None
 
     @staticmethod
@@ -218,6 +251,20 @@ class SQLiteStore:
         d["is_table"] = bool(d["is_table"])
         return Chunk(**d)
 
+    def term_in_corpus(self, term: str, filters: Optional[Filters] = None) -> bool:
+        """Có đoạn nào (trong phạm vi người hỏi được xem) chứa đúng cụm này không: dùng để quyết định hỏi lại từ lạ."""
+        if not fold(term).strip():
+            return False
+        where, args = self._filter_sql(filters or Filters(), alias="d.")
+        clause = (" AND " + " AND ".join(where)) if where else ""
+        with self._conn() as c:
+            row = c.execute(
+                "SELECT 1 FROM chunks_fts f JOIN chunks ch ON ch.chunk_id = f.chunk_id "
+                f"JOIN documents d ON d.doc_id = ch.doc_id WHERE chunks_fts MATCH ?{clause} LIMIT 1",
+                [_fts_quote(term), *args],
+            ).fetchone()
+        return row is not None
+
     # ------------------------------------------------------------------ tìm kiếm
     def search(self, query: ParsedQuery, filters: Filters, k: int) -> Ranked:
         where, args = self._filter_sql(filters, alias="d.")
@@ -303,7 +350,11 @@ class SQLiteStore:
             # nhãn phòng nằm ở bảng riêng (đổi quyền không phải nạp lại văn bản); văn bản chưa gán nhãn không khớp
             parts, phong, ids = [], sorted(f.access.phong), sorted(f.access.doc_ids)
             if phong:
-                parts.append(f"{alias}doc_id IN (SELECT doc_id FROM doc_access WHERE phong IN ({','.join('?' * len(phong))}))")
+                # EXISTS dò khóa (doc_id, phong) theo từng văn bản, nhanh hơn nhiều so với gom cả tập văn bản của phòng.
+                # Cột ngoài PHẢI ghi rõ bảng: "doc_id" trơn bên trong sẽ bị hiểu là a.doc_id → điều kiện luôn đúng → lộ quyền.
+                outer = f"{alias}doc_id" if alias else "documents.doc_id"
+                parts.append(f"EXISTS (SELECT 1 FROM doc_access a WHERE a.doc_id = {outer} "
+                             f"AND a.phong IN ({','.join('?' * len(phong))}))")
                 args.extend(phong)
             if ids:
                 parts.append(f"{alias}doc_id IN ({','.join('?' * len(ids))})")
@@ -408,3 +459,252 @@ class SQLiteStore:
                     out.append(DocTask(r["phong"] or "", r["nguoi"] or "", r["noi_dung"] or "", r["han"] or "",
                                        r["loai_han"] or "", r["trang"], r["nguon"], r["doc_id"]))
         return out
+
+    # ------------------------------------------------------------------ bản đồ thực thể (src.map)
+    def upsert_entities(self, entities: Sequence[Entity], nguon: str = NGUON_LUAT) -> int:
+        """Thêm/cập nhật thực thể và cách viết khác. Thực thể người duyệt đã gộp (con_hieu_luc = 0) giữ nguyên."""
+        with self._write_lock, self._conn() as c:
+            for e in entities:
+                old = c.execute("SELECT con_hieu_luc FROM entities WHERE entity_id = ?", (e.entity_id,)).fetchone()
+                active = int(e.con_hieu_luc) if old is None else int(old[0])
+                c.execute("INSERT OR REPLACE INTO entities VALUES (?,?,?,?,?,?,?,datetime('now'))",
+                          (e.entity_id, e.loai, e.ten_chuan, alias_key(e.ten_chuan), e.ma or None, e.cha_id or None, active))
+                for alias in dict.fromkeys([e.ten_chuan, *e.aliases]):
+                    self._put_alias(c, alias, e.entity_id, nguon, "")
+        return len(entities)
+
+    @staticmethod
+    def _put_alias(c: sqlite3.Connection, alias: str, entity_id: str, nguon: str, nguoi_duyet: str) -> None:
+        key = alias_key(alias)
+        if not key:
+            return
+        old = c.execute("SELECT nguon FROM entity_aliases WHERE alias_fold = ? AND entity_id = ?", (key, entity_id)).fetchone()
+        if old is not None and nguon_rank(old[0]) > nguon_rank(nguon):
+            return
+        c.execute("INSERT OR REPLACE INTO entity_aliases VALUES (?,?,?,?,?)", (key, entity_id, alias, nguon, nguoi_duyet or None))
+
+    def add_alias(self, alias: str, entity_id: str, nguon: str, nguoi_duyet: str = "") -> None:
+        with self._write_lock, self._conn() as c:
+            self._put_alias(c, alias, entity_id, nguon, nguoi_duyet)
+
+    def merge_entities(self, src_id: str, dst_id: str, nguoi_duyet: str) -> int:
+        """
+        Người duyệt gộp hai thực thể trùng: cách viết và cạnh của src chuyển sang dst, src ngừng hiệu lực.
+        Một giao dịch: lỗi giữa chừng thì không đổi gì. Trả số dòng đã ghi.
+        """
+        with self._write_lock, self._conn() as c:
+            before = c.total_changes
+            for r in c.execute("SELECT alias FROM entity_aliases WHERE entity_id = ?", (src_id,)).fetchall():
+                self._put_alias(c, r[0], dst_id, NGUON_DUYET, nguoi_duyet)
+            c.execute("DELETE FROM entity_aliases WHERE entity_id = ?", (src_id,))
+            c.execute("UPDATE OR IGNORE doc_entities SET entity_id = ? WHERE entity_id = ?", (dst_id, src_id))
+            c.execute("DELETE FROM doc_entities WHERE entity_id = ?", (src_id,))
+            c.execute("UPDATE entities SET cha_id = ? WHERE cha_id = ?", (dst_id, src_id))
+            c.execute("UPDATE entities SET con_hieu_luc = 0, cap_nhat = datetime('now') WHERE entity_id = ?", (src_id,))
+            return c.total_changes - before
+
+    @staticmethod
+    def _row_to_entity(r: sqlite3.Row) -> Entity:
+        return Entity(r["entity_id"], r["loai"], r["ten_chuan"], r["ma"] or "", r["cha_id"] or "", bool(r["con_hieu_luc"]))
+
+    def entities(self, entity_ids: Optional[Sequence[str]] = None, loai: Optional[Sequence[str]] = None,
+                 active_only: bool = True) -> Dict[str, Entity]:
+        where, args = [], []
+        if active_only:
+            where.append("con_hieu_luc = 1")
+        if loai:
+            where.append(f"loai IN ({','.join('?' * len(loai))})")
+            args += list(loai)
+        rows: List[sqlite3.Row] = []
+        with self._conn() as c:
+            if entity_ids is None:
+                clause = (" WHERE " + " AND ".join(where)) if where else ""
+                rows = c.execute(f"SELECT * FROM entities{clause}", args).fetchall()
+            else:
+                for part in self._parts(entity_ids):
+                    clause = " WHERE " + " AND ".join([*where, f"entity_id IN ({','.join('?' * len(part))})"])
+                    rows += c.execute(f"SELECT * FROM entities{clause}", [*args, *part]).fetchall()
+        return {r["entity_id"]: self._row_to_entity(r) for r in rows}
+
+    def entity_aliases(self, nguon: Optional[str] = None) -> List[Tuple[str, str]]:
+        """(alias_fold, entity_id) của thực thể còn hiệu lực (lọc theo nguồn nếu có): bộ nhận diện tên dựng từ đây."""
+        extra, args = (" AND a.nguon = ?", [nguon]) if nguon else ("", [])
+        with self._conn() as c:
+            rows = c.execute("SELECT a.alias_fold, a.entity_id FROM entity_aliases a JOIN entities e "
+                             f"ON e.entity_id = a.entity_id WHERE e.con_hieu_luc = 1{extra}", args).fetchall()
+        return [(r[0], r[1]) for r in rows]
+
+    def find_entities(self, name: str) -> List[str]:
+        """Bước 1 của tìm theo thực thể: tên (mọi cách viết) → entity_id."""
+        key = alias_key(name)
+        with self._conn() as c:
+            rows = c.execute("SELECT a.entity_id FROM entity_aliases a JOIN entities e ON e.entity_id = a.entity_id "
+                             "WHERE a.alias_fold = ? AND e.con_hieu_luc = 1 UNION "
+                             "SELECT entity_id FROM entities WHERE ten_fold = ? AND con_hieu_luc = 1", (key, key)).fetchall()
+        return [r[0] for r in rows]
+
+    def set_doc_entities(self, doc_id: str, edges: Sequence[DocEntity], nguon: str) -> None:
+        """Thay toàn bộ cạnh nguồn `nguon` của văn bản; không ghi đè cạnh có nguồn cao hơn (duyet > luat > ai)."""
+        with self._write_lock, self._conn() as c:
+            c.execute("DELETE FROM doc_entities WHERE doc_id = ? AND nguon = ?", (doc_id, nguon))
+            for e in edges:
+                old = c.execute("SELECT nguon FROM doc_entities WHERE doc_id = ? AND entity_id = ? AND vai_tro = ?",
+                                (doc_id, e.entity_id, e.vai_tro)).fetchone()
+                if old is not None and nguon_rank(old[0]) >= nguon_rank(nguon):
+                    continue
+                c.execute("INSERT OR REPLACE INTO doc_entities VALUES (?,?,?,?,?,?,?,?,?)",
+                          (doc_id, e.entity_id, e.vai_tro, e.chi_tiet or None, e.trang, nguon, e.do_tin_cay or None,
+                           e.phien_ban_bo_trich or None, e.nguoi_duyet or None))
+
+    def doc_entities(self, doc_ids: Sequence[str]) -> List[DocEntity]:
+        out: List[DocEntity] = []
+        with self._conn() as c:
+            for part in self._parts(doc_ids):
+                for r in c.execute(f"SELECT * FROM doc_entities WHERE doc_id IN ({','.join('?' * len(part))}) "
+                                   "ORDER BY doc_id, vai_tro, entity_id", part):
+                    out.append(DocEntity(r["entity_id"], r["vai_tro"], r["chi_tiet"] or "", r["trang"], r["nguon"],
+                                         r["do_tin_cay"] or "", r["phien_ban_bo_trich"] or "", r["nguoi_duyet"] or "",
+                                         r["doc_id"]))
+        return out
+
+    def docs_for_entities(self, entity_ids: Sequence[str], vai_tro: Optional[Sequence[str]] = None,
+                          descendants: bool = True, phong: Optional[Sequence[str]] = None) -> Dict[str, List[str]]:
+        """
+        Bước 2: thực thể → văn bản. Trả {doc_id: [vai_tro…]}; descendants=True tính cả thực thể con
+        (tìm "Tuyến 3" ra cả văn bản chỉ nhắc một ga của Tuyến 3). Chỉ văn bản còn trong kho.
+        phong: chỉ văn bản có nhãn một trong các phòng này (None = không lọc quyền).
+        """
+        if not entity_ids:
+            return {}
+        marks = ",".join("?" * len(entity_ids))
+        if descendants:
+            head = (f"WITH RECURSIVE cay(id, tang) AS (SELECT entity_id, 0 FROM entities WHERE entity_id IN ({marks}) "
+                    "UNION SELECT e.entity_id, cay.tang + 1 FROM entities e JOIN cay ON e.cha_id = cay.id "
+                    "WHERE e.con_hieu_luc = 1 AND cay.tang < 5) ")
+            ids_sql = "SELECT id FROM cay"
+        else:
+            head, ids_sql = "", marks
+        role = f" AND de.vai_tro IN ({','.join('?' * len(vai_tro))})" if vai_tro else ""
+        if phong is not None:
+            # EXISTS dò theo khóa (doc_id, phong) của từng văn bản: nhanh hơn nhiều so với gom cả tập văn bản của phòng
+            role += (" AND EXISTS (SELECT 1 FROM doc_access a WHERE a.doc_id = de.doc_id "
+                     f"AND a.phong IN ({','.join('?' * len(phong))}))" if phong else " AND 0")
+        sql = (f"{head}SELECT de.doc_id, de.vai_tro FROM doc_entities de JOIN documents d ON d.doc_id = de.doc_id "
+               f"WHERE de.entity_id IN ({ids_sql}){role}")
+        out: Dict[str, List[str]] = {}
+        with self._conn() as c:
+            for r in c.execute(sql, [*entity_ids, *(vai_tro or []), *(phong or [])]):
+                roles = out.setdefault(r[0], [])
+                if r[1] not in roles:
+                    roles.append(r[1])
+        return out
+
+    def expand_entities(self, entity_ids: Sequence[str]) -> List[str]:
+        """Thực thể + mọi thực thể con còn hiệu lực (tối đa 5 tầng): "Tuyến 3" → tuyến, ga, dự án, hạng mục."""
+        if not entity_ids:
+            return []
+        marks = ",".join("?" * len(entity_ids))
+        sql = (f"WITH RECURSIVE cay(id, tang) AS (SELECT entity_id, 0 FROM entities WHERE entity_id IN ({marks}) "
+               "UNION SELECT e.entity_id, cay.tang + 1 FROM entities e JOIN cay ON e.cha_id = cay.id "
+               "WHERE e.con_hieu_luc = 1 AND cay.tang < 5) SELECT DISTINCT id FROM cay")
+        with self._conn() as c:
+            return [r[0] for r in c.execute(sql, list(entity_ids))]
+
+    @staticmethod
+    def _edge_cond(alias: str, terms: Sequence[Tuple[Sequence[str], Optional[Sequence[str]]]]) -> Tuple[str, list]:
+        """(mã thực thể đã mở rộng, vai trò) … → điều kiện HOẶC trên bảng doc_entities mang bí danh `alias`."""
+        parts, args = [], []
+        for ids, roles in terms:
+            p = f"{alias}.entity_id IN ({','.join('?' * len(ids))})"
+            args += list(ids)
+            if roles:
+                p += f" AND {alias}.vai_tro IN ({','.join('?' * len(roles))})"
+                args += list(roles)
+            parts.append(f"({p})")
+        return "(" + " OR ".join(parts) + ")", args
+
+    def count_docs_for_entities(self, entity_ids: Sequence[str], vai_tro: Optional[Sequence[str]] = None,
+                                descendants: bool = True, cap: int = 100_000) -> int:
+        """Số văn bản nối với thực thể (gồm thực thể con), dừng đếm ở `cap` để không quét hết một thực thể rất lớn."""
+        ids = self.expand_entities(entity_ids) if descendants else list(entity_ids)
+        if not ids:
+            return 0
+        cond, args = self._edge_cond("de", [(ids, vai_tro)])
+        sql = (f"SELECT COUNT(*) FROM (SELECT DISTINCT de.doc_id FROM doc_entities de JOIN documents d "
+               f"ON d.doc_id = de.doc_id WHERE {cond} LIMIT ?)")
+        with self._conn() as c:
+            return c.execute(sql, [*args, cap]).fetchone()[0]
+
+    def docs_for_entity_groups(self, groups: Sequence[Sequence[Tuple[Sequence[str], Optional[Sequence[str]]]]],
+                               descendants: bool = True, limit: Optional[int] = None) -> List[str]:
+        """
+        Giao giữa các nhóm, hợp trong mỗi nhóm, tính hết trong SQLite (không kéo tập văn bản về Python).
+        groups = [[([entity_id…], vai_tro | None), …], …]: mỗi nhóm là một cụm tên trong câu hỏi; descendants=False khi
+        người gọi đã tự mở rộng thực thể con (expand_entities) để khỏi mở rộng lại.
+        Câu lệnh chạy từ nhóm ĐẦU rồi dò các nhóm còn lại bằng EXISTS theo doc_id, nên người gọi xếp nhóm nhỏ nhất lên đầu.
+        `limit`: dừng sớm (người gọi chỉ cần biết phạm vi có vượt ngưỡng hay không).
+        """
+        conds: List[Tuple[str, list]] = []
+        for i, group in enumerate(groups):
+            terms = []
+            for eids, roles in group:
+                ids = self.expand_entities(eids) if descendants else list(eids)
+                if ids:
+                    terms.append((ids, roles))
+            if not terms:
+                return []
+            conds.append(self._edge_cond("x" if i == 0 else f"y{i}", terms))
+        if not conds:
+            return []
+        sql = f"SELECT DISTINCT x.doc_id FROM doc_entities x JOIN documents d ON d.doc_id = x.doc_id WHERE {conds[0][0]}"
+        args = list(conds[0][1])
+        for i, (cond, a) in enumerate(conds[1:], start=1):
+            sql += f" AND EXISTS (SELECT 1 FROM doc_entities y{i} WHERE y{i}.doc_id = x.doc_id AND {cond})"
+            args += a
+        if limit is not None:
+            sql += " LIMIT ?"
+            args.append(limit)
+        with self._conn() as c:
+            return [r[0] for r in c.execute(sql, args)]
+
+    def entity_doc_counts(self, entity_id: str) -> Dict[str, int]:
+        with self._conn() as c:
+            rows = c.execute("SELECT de.vai_tro, COUNT(*) FROM doc_entities de JOIN documents d ON d.doc_id = de.doc_id "
+                             "WHERE de.entity_id = ? GROUP BY de.vai_tro ORDER BY 2 DESC", (entity_id,)).fetchall()
+        return {r[0]: r[1] for r in rows}
+
+    def set_doc_map_columns(self, rows: Sequence[Tuple[str, str, str, str]]) -> None:
+        """(doc_id, huong, muc_nhay_cam, trang_thai_hieu_luc): cột lọc nhanh của bản đồ trên documents."""
+        with self._write_lock, self._conn() as c:
+            c.executemany("UPDATE documents SET huong = ?, muc_nhay_cam = ?, trang_thai_hieu_luc = ? WHERE doc_id = ?",
+                          [(h or None, m or None, t or None, d) for d, h, m, t in rows])
+
+    def doc_map_columns(self, doc_ids: Sequence[str]) -> Dict[str, Dict[str, str]]:
+        out: Dict[str, Dict[str, str]] = {}
+        with self._conn() as c:
+            for part in self._parts(doc_ids):
+                for r in c.execute(f"SELECT doc_id, {', '.join(_DOC_MAP_COLUMNS)} FROM documents "
+                                   f"WHERE doc_id IN ({','.join('?' * len(part))})", part):
+                    out[r["doc_id"]] = {k: r[k] or "" for k in _DOC_MAP_COLUMNS}
+        return out
+
+    def prune_entities(self) -> int:
+        """Xóa thực thể gom tự động (…:auto-…) không còn cạnh nào và không có cách viết người duyệt đã thêm."""
+        with self._write_lock, self._conn() as c:
+            dead = [r[0] for r in c.execute(
+                "SELECT e.entity_id FROM entities e WHERE e.entity_id LIKE '%:auto-%' "
+                "AND NOT EXISTS (SELECT 1 FROM doc_entities de WHERE de.entity_id = e.entity_id) "
+                "AND NOT EXISTS (SELECT 1 FROM entity_aliases a WHERE a.entity_id = e.entity_id AND a.nguon = ?)",
+                (NGUON_DUYET,))]
+            for part in self._parts(dead):
+                marks = ",".join("?" * len(part))
+                c.execute(f"DELETE FROM entity_aliases WHERE entity_id IN ({marks})", part)
+                c.execute(f"DELETE FROM entities WHERE entity_id IN ({marks})", part)
+        return len(dead)
+
+    def map_stats(self) -> Dict[str, Dict[str, int]]:
+        with self._conn() as c:
+            ent = {r[0]: r[1] for r in c.execute("SELECT loai, COUNT(*) FROM entities WHERE con_hieu_luc = 1 GROUP BY loai")}
+            edges = {r[0]: r[1] for r in c.execute("SELECT vai_tro, COUNT(*) FROM doc_entities GROUP BY vai_tro")}
+            docs = c.execute("SELECT COUNT(DISTINCT doc_id) FROM doc_entities").fetchone()[0]
+        return {"thuc_the": ent, "canh": edges, "van_ban": {"co_canh": docs}}

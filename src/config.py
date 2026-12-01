@@ -231,6 +231,10 @@ class RetrievalConfig(BaseModel):
         description="Thư mục kết quả page_router chứa restricted_md5.txt, blocklist_md5.txt, allowlist_md5.txt"
     )
     rrf_k: int = Field(default_factory=lambda: int(os.getenv("RRF_K", "60")))
+    rrf_weights: str = Field(
+        default_factory=lambda: os.getenv("RRF_WEIGHTS", ""),
+        description="Trọng số nhánh khi gộp RRF, dạng 'keyword=0.5,vector=1' (trống = bằng nhau). Chọn theo src/eval/bakeoff"
+    )
     branch_k: int = Field(default_factory=lambda: int(os.getenv("SEARCH_BRANCH_K", "50")))
     max_chunks_per_doc: int = Field(default_factory=lambda: int(os.getenv("SEARCH_MAX_CHUNKS_PER_DOC", "3")))
     final_k: int = Field(default_factory=lambda: int(os.getenv("SEARCH_FINAL_K", "8")))
@@ -238,6 +242,38 @@ class RetrievalConfig(BaseModel):
     rerank: str = Field(
         default_factory=lambda: os.getenv("RERANK", "auto"),
         description="'auto' (chỉ bật khi có bge-reranker-v2-m3 qua FlagEmbedding), 'on', 'off'"
+    )
+    entity_map: bool = Field(
+        default_factory=lambda: os.getenv("ENTITY_MAP", "on").lower() not in ("off", "0", "false"),
+        description="Tra bản đồ thực thể trước khi tìm kiếm (src.map). Bản đồ chưa dựng thì không ảnh hưởng."
+    )
+    map_config_dir: Path = Field(
+        default_factory=lambda: Path(os.getenv("MAP_CONFIG_DIR", "config/map")),
+        description="Thư mục danh mục bản đồ: linh_vuc.yaml, thuc_the.yaml"
+    )
+    map_max_docs: int = Field(
+        default_factory=lambda: int(os.getenv("ENTITY_MAP_MAX_DOCS", "1500")),
+        description="Bản đồ chỉ ra nhiều văn bản hơn số này thì không thu hẹp phạm vi tìm (quá rộng, không có ích)"
+    )
+    clarify_terms: bool = Field(
+        default_factory=lambda: os.getenv("CLARIFY_TERMS", "on").lower() not in ("off", "0", "false"),
+        description="Hỏi lại người dùng khi câu hỏi có viết tắt lạ (không có trong bản đồ, từ điển, kho văn bản) thay vì đoán"
+    )
+    clarify_suggestions: int = Field(
+        default_factory=lambda: int(os.getenv("CLARIFY_SUGGESTIONS", "3")),
+        description="Số thực thể gần giống được gợi ý khi hỏi lại một viết tắt lạ"
+    )
+    clarify_ignore: str = Field(
+        default_factory=lambda: os.getenv("CLARIFY_IGNORE", "AI,PDF,OK,ID,CSV,URL,FAQ,LLM"),
+        description="Viết tắt (cách nhau bởi dấu phẩy) không bao giờ hỏi lại"
+    )
+    clarify_max_words: int = Field(
+        default_factory=lambda: int(os.getenv("CLARIFY_MAX_WORDS", "40")),
+        description="Tin nhắn dài hơn số từ này là nội dung dán vào (bảng, văn bản), không hỏi lại từ lạ trong đó (0 = luôn hỏi)"
+    )
+    term_review_path: Path = Field(
+        default_factory=lambda: Path(os.getenv("TERM_REVIEW_PATH", "data/map/ten_cho_duyet.json")),
+        description="Sổ cách viết người dùng xác nhận khi được hỏi lại; chỉ dùng chung sau khi cán bộ duyệt (python -m src.map cho-duyet)"
     )
 
 
@@ -322,6 +358,38 @@ class AgentConfig(BaseModel):
         default_factory=lambda: float(os.getenv("AGENT_TEMPERATURE", "0.1")),
         description="Nhiệt độ LLM cho hỏi đáp / tóm tắt / soạn thảo (thấp để bám sát tài liệu)"
     )
+    files_enabled: bool = Field(
+        default_factory=lambda: os.getenv("FILES_ENABLED", "on").strip().lower() in ("1", "on", "true", "bat"),
+        description="Nhận file đính kèm từ LibreChat: phân tích văn bản PDF/DOCX, chuẩn hóa Excel theo mẫu (src/files)"
+    )
+    upload_max_mb: int = Field(
+        default_factory=lambda: int(os.getenv("UPLOAD_MAX_MB", "20")),
+        description="Dung lượng tối đa của mỗi file đính kèm (MB)"
+    )
+    upload_dir: str = Field(
+        default_factory=lambda: os.getenv("UPLOAD_DIR", "data/uploads"),
+        description="Thư mục lưu tạm file gửi lên và file kết quả (mỗi người dùng một thư mục, không lập chỉ mục)"
+    )
+    upload_ttl_hours: float = Field(
+        default_factory=lambda: float(os.getenv("UPLOAD_TTL_HOURS", "24")),
+        description="File tạm và liên kết tải file kết quả hết hạn sau số giờ này"
+    )
+    upload_ocr: str = Field(
+        default_factory=lambda: os.getenv("UPLOAD_OCR", "vlm"),
+        description="Đọc PDF scan gửi lên: vlm (dịch vụ đọc ảnh VLM_*, có soát dấu mật trước), rapidocr (trên máy, mất dấu), off"
+    )
+    upload_ocr_max_pages: int = Field(
+        default_factory=lambda: int(os.getenv("UPLOAD_OCR_MAX_PAGES", "20")),
+        description="Số trang scan tối đa được đọc mỗi file gửi lên"
+    )
+    review_max_sections: int = Field(
+        default_factory=lambda: int(os.getenv("REVIEW_MAX_SECTIONS", "8")),
+        description="Số mục tối đa được đối chiếu khi phân tích văn bản gửi lên (mỗi mục một lượt gọi LLM)"
+    )
+    excel_columns_path: str = Field(
+        default_factory=lambda: os.getenv("EXCEL_COLUMNS_PATH", "config/excel/ten_cot.yaml"),
+        description="Từ điển tên cột Excel dùng khi ghép cột theo mẫu (tầng 2)"
+    )
 
 
 class AppSettings:
@@ -337,7 +405,7 @@ class AppSettings:
         self.retrieval = RetrievalConfig()
         self.agent = AgentConfig()
 
-        for attr in ("sqlite_path", "qdrant_local_path", "synonym_dict_path", "blocklist_dir"):
+        for attr in ("sqlite_path", "qdrant_local_path", "synonym_dict_path", "blocklist_dir", "term_review_path"):
             value = getattr(self.retrieval, attr)
             if value is not None and not value.is_absolute():
                 setattr(self.retrieval, attr, self.project_root / value)

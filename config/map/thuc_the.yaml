@@ -1,0 +1,112 @@
+# Danh mục thực thể cố định của bản đồ (ngoài phòng ban – lấy từ config/access/phong_ban.yaml – và lĩnh vực –
+# config/map/linh_vuc.yaml). Mỗi mục: ma (khóa ổn định, không đổi), ten (tên chuẩn), bi_danh (cách viết khác),
+# cha (ma của thực thể cha). Cơ quan ngoài không có ở đây được gom tự động từ văn bản (nguồn luat);
+# người duyệt gộp trùng bằng: python -m src.map gop <ma_nguon> <ma_dich>.
+#
+# [CẦN NGHIỆP VỤ DUYỆT] danh sách ga, depot và mã dự án dưới đây là bản khởi tạo, cần Phòng VTQLPT / QLCSHT rà lại.
+
+# Cách viết khác của phòng ban, xí nghiệp (bổ sung cho tên và mã trong phong_ban.yaml).
+# Không dùng chữ "Văn phòng" trơn: trùng Văn phòng UBND / Văn phòng Chính phủ.
+bi_danh_don_vi:
+  BDH: [Ban điều hành, Ban Điều hành Công ty]
+  VP: [Văn phòng Công ty]
+  TCNS: [Phòng Tổ chức Nhân sự, Phòng TCNS, Phòng TC-NS, Phòng Tổ chức cán bộ]
+  TCKT: [Phòng Tài chính Kế toán, Phòng TCKT, Phòng TC-KT, Phòng Kế toán]
+  KHDA: [Phòng Kế hoạch Dự án, Phòng KHDA, Phòng KH-DA]
+  ATCL: [Phòng An toàn Chất lượng, Phòng ATCL, Phòng AT-CL]
+  VTQLPT: [Phòng Vận tải và Quản lý phương tiện, Phòng VTQLPT, Phòng VT&QLPT, Phòng Vận tải]
+  QLCSHT: [Phòng Quản lý cơ sở hạ tầng, Phòng QLCSHT, Phòng Quản lý CSHT]
+  KD: [Phòng Kinh doanh, PKD]
+  XN2: [Xí nghiệp Vận hành Tuyến 2A, Xí nghiệp vận hành tuyến 2A, Xí nghiệp 2A, XN2A, XN 2A, Xí nghiệp Vận hành Tuyến ĐSĐT số 2A]
+  XN3: [Xí nghiệp Vận hành Tuyến 3, Xí nghiệp vận hành tuyến số 3, Xí nghiệp 3, XN 3, Xí nghiệp Vận hành Tuyến ĐSĐT số 3]
+  XNBT: [Xí nghiệp bảo trì, Xí nghiệp Bảo trì kết cấu hạ tầng, XN Bảo trì]
+
+# Đơn vị thuộc tuyến nào (văn bản gửi / do đơn vị này ban hành được coi là thuộc tuyến đó).
+tuyen_cua_don_vi:
+  XN2: T2A
+  XN3: T3
+
+co_quan:
+  - ma: DSHN
+    ten: Công ty TNHH MTV Đường sắt Hà Nội
+    bi_danh: [Công ty TNHH Một thành viên Đường sắt Hà Nội, Công ty Đường sắt Hà Nội, Đường sắt Hà Nội, ĐSHN, Hanoi Metro, Hà Nội Metro]
+  - ma: UBND_HN
+    ten: UBND thành phố Hà Nội
+    bi_danh: [Ủy ban nhân dân thành phố Hà Nội, Uỷ ban nhân dân thành phố Hà Nội, UBND TP Hà Nội, UBND Thành phố, UBND TP]
+  - ma: SO_XD_HN
+    ten: Sở Xây dựng Hà Nội
+    bi_danh: [Sở Xây dựng, SXD, Sở Xây dựng thành phố Hà Nội]
+  - ma: SO_GTVT_HN
+    ten: Sở Giao thông vận tải Hà Nội
+    bi_danh: [Sở Giao thông vận tải, Sở GTVT, Sở GTVT Hà Nội, SGTVT]
+  - ma: SO_TC_HN
+    ten: Sở Tài chính Hà Nội
+    bi_danh: [Sở Tài chính, STC]
+  - ma: SO_KHDT_HN
+    ten: Sở Kế hoạch và Đầu tư Hà Nội
+    bi_danh: [Sở Kế hoạch và Đầu tư, Sở KH&ĐT, Sở KHĐT]
+  - ma: SO_NV_HN
+    ten: Sở Nội vụ Hà Nội
+    bi_danh: [Sở Nội vụ]
+  - ma: BQL_DSDT
+    ten: Ban Quản lý đường sắt đô thị Hà Nội
+    bi_danh: [Ban Quản lý đường sắt đô thị, Ban QLĐSĐT, MRB, Ban Quản lý dự án đường sắt đô thị Hà Nội]
+  - ma: BO_GTVT
+    ten: Bộ Giao thông vận tải
+    bi_danh: [Bộ GTVT]
+  - ma: BO_XD
+    ten: Bộ Xây dựng
+    bi_danh: [BXD]
+  - ma: CA_HN
+    ten: Công an thành phố Hà Nội
+    bi_danh: [Công an TP Hà Nội, Công an Thành phố]
+
+tuyen:
+  - ma: T2A
+    ten: Tuyến 2A Cát Linh – Hà Đông
+    bi_danh: [Tuyến 2A, Tuyến số 2A, tuyến đường sắt đô thị số 2A, Cát Linh – Hà Đông, Cát Linh Hà Đông, tuyến ĐSĐT 2A, line 2A]
+  - ma: T3
+    ten: Tuyến 3 Nhổn – ga Hà Nội
+    bi_danh: [Tuyến 3, Tuyến số 3, tuyến đường sắt đô thị số 3, Nhổn – ga Hà Nội, Nhổn ga Hà Nội, tuyến ĐSĐT số 3, tuyến đường sắt đô thị thí điểm thành phố Hà Nội, line 3, Hanoi Line 3]
+
+du_an:
+  - ma: DA_T3
+    ten: Dự án tuyến đường sắt đô thị thí điểm thành phố Hà Nội, đoạn Nhổn – ga Hà Nội
+    cha: T3
+    tien_to: [PIC-, UJV-, VC2-, PSC-, HPLML, HMC-L3]     # tiền tố mã tài liệu (đầu tên file / số hiệu)
+  - ma: DA_T3_DOANTAU
+    ten: Gói thầu đoàn tàu tuyến 3 (Alstom)
+    cha: DA_T3
+    tien_to: [CIDM, HANOÏ L3, -RSK-]
+  - ma: DA_T2A
+    ten: Dự án tuyến đường sắt đô thị Cát Linh – Hà Đông
+    cha: T2A
+    tien_to: [TXWJ-, JXGC-]
+
+# Ga và depot: chỉ nhận khi văn bản viết kèm chữ "ga" / "nhà ga" / "depot" trước tên (tránh nhầm tên phường, quận).
+dia_diem:
+  - {ma: G2A_CATLINH, ten: Ga Cát Linh, cha: T2A}
+  - {ma: G2A_LATHANH, ten: Ga La Thành, cha: T2A}
+  - {ma: G2A_THAIHA, ten: Ga Thái Hà, cha: T2A}
+  - {ma: G2A_LANG, ten: Ga Láng, cha: T2A}
+  - {ma: G2A_THUONGDINH, ten: Ga Thượng Đình, cha: T2A}
+  - {ma: G2A_VANHDAI3, ten: Ga Vành Đai 3, cha: T2A}
+  - {ma: G2A_PHUNGKHOANG, ten: Ga Phùng Khoang, cha: T2A}
+  - {ma: G2A_VANQUAN, ten: Ga Văn Quán, cha: T2A}
+  - {ma: G2A_HADONG, ten: Ga Hà Đông, cha: T2A}
+  - {ma: G2A_LAKHE, ten: Ga La Khê, cha: T2A}
+  - {ma: G2A_VANKHE, ten: Ga Văn Khê, cha: T2A}
+  - {ma: G2A_YENNGHIA, ten: Ga Yên Nghĩa, cha: T2A}
+  - {ma: D2A_PHULUONG, ten: Depot Phú Lương, cha: T2A}
+  - {ma: G3_NHON, ten: Ga Nhổn, cha: T3}
+  - {ma: G3_MINHKHAI, ten: Ga Minh Khai, cha: T3}
+  - {ma: G3_PHUDIEN, ten: Ga Phú Diễn, cha: T3}
+  - {ma: G3_CAUDIEN, ten: Ga Cầu Diễn, cha: T3}
+  - {ma: G3_LEDUCTHO, ten: Ga Lê Đức Thọ, cha: T3}
+  - {ma: G3_DHQG, ten: Ga Đại học Quốc gia, cha: T3}
+  - {ma: G3_CHUAHA, ten: Ga Chùa Hà, cha: T3}
+  - {ma: G3_CAUGIAY, ten: Ga Cầu Giấy, cha: T3}
+  - {ma: G3_KIMMA, ten: Ga Kim Mã, cha: T3}
+  - {ma: G3_VANMIEU, ten: Ga Văn Miếu, cha: T3}
+  - {ma: G3_GAHANOI, ten: Ga Hà Nội, cha: T3}
+  - {ma: D3_NHON, ten: Depot Nhổn, cha: T3}

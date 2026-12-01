@@ -5,8 +5,11 @@ REM   2. Ollama (mo hinh nhung bge-m3 cho tim kiem)
 REM   3. Dich vu hoi dap 1 luot (gateway 127.0.0.1:8766), cua so thu nho "Hanoi Metro Gateway"
 REM   4. Mo LibreChat tren trinh duyet
 REM Chay lai nhieu lan khong sao: buoc nao da chay thi bo qua.
+REM Tham so /nobrowser: khong mo trinh duyet, khong dung man hinh (dung khi tu chay luc dang nhap).
 REM Luu y: file .bat phai giu xuong dong CRLF va chi dung chu khong dau.
 setlocal
+set "NOBROWSER="
+if /i "%~1"=="/nobrowser" set "NOBROWSER=1"
 cd /d "%~dp0"
 set "ROOT=%~dp0.."
 
@@ -49,7 +52,7 @@ echo     OK
 echo [3/4] Dich vu hoi dap Hanoi Metro...
 curl -s -o nul --max-time 3 http://127.0.0.1:8766/v1/models
 if not errorlevel 1 goto gateway_ok
-start "Hanoi Metro Gateway" /min cmd /k "%~dp0start_gateway.bat"
+start "Hanoi Metro Gateway" /min cmd /c "%~dp0start_gateway.bat"
 set /a TRIES=0
 :wait_gateway
 timeout /t 3 /nobreak >nul
@@ -75,9 +78,11 @@ if %TRIES% GEQ 40 goto librechat_ok
 timeout /t 3 /nobreak >nul
 goto wait_librechat
 :librechat_ok
+if defined NOBROWSER goto done
 start "" http://localhost:3080
 echo.
 echo He thong da san sang. Trong LibreChat chon nhom "Tro ly tai lieu Hanoi Metro".
 echo Muon tat dich vu hoi dap: dong cua so "Hanoi Metro Gateway".
 timeout /t 10 >nul
+:done
 endlocal

@@ -24,7 +24,7 @@ import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import FrozenSet, Iterator, List, Optional, Tuple, Union
+from typing import Callable, FrozenSet, Iterator, List, Optional, Tuple, Union
 
 import uvicorn
 from starlette.applications import Starlette
@@ -38,7 +38,13 @@ from src.access.registration import CHO_DUYET, COMMANDS, Registrations, handle_c
 from src.agent.assistant import DocumentAssistant, Plan
 from src.agent.errors import user_message
 from src.config import settings
+from src.files.attachments import PDF, Message, parse_messages, read_pages, secret_reason, split_kinds
+from src.files.scan import ScanReader, ScanRefused, scan_pages, vlm_factory
+from src.files.excel_flow import ExcelFlow
+from src.files.review import ReviewFlow
+from src.files.uploads import FileLinks, UploadStore, media_type as file_media_type
 from src.gateway.documents import DocumentLinks, media_type
+from src.map.clarify import Clarifier
 from src.store.base import Filters, access_allows
 from src.text.codes import extract_codes
 from src.text.normalize import fold
@@ -121,8 +127,9 @@ FEATURE_NAMES = {"hoi_dap": "Hỏi đáp", "tom_tat": "Tóm tắt văn bản", "
 
 
 def build_plan(assistant: DocumentAssistant, model: str, turns: List[Turn], filters: Optional[Filters] = None,
-               features: Optional[FrozenSet[str]] = None) -> Plan:
-    """features=None: không giới hạn chức năng (tắt phân quyền); filters mang phạm vi xem của người dùng."""
+               features: Optional[FrozenSet[str]] = None, clarifier: Optional[Clarifier] = None, user: str = "") -> Plan:
+    """features=None: không giới hạn chức năng (tắt phân quyền); filters mang phạm vi xem của người dùng.
+    clarifier: hỏi lại viết tắt lạ trước khi hỏi đáp (src.map.clarify); None = tìm ngay như trước."""
     text = turns[-1].text
     feature = FEATURE_OF_MODEL.get(model, "hoi_dap")
     command = re.match(r"^/(\w+)\s*(.*)$", text, re.S)
@@ -149,12 +156,135 @@ def build_plan(assistant: DocumentAssistant, model: str, turns: List[Turn], filt
     if model == "hanoi-metro-soan-thao":
         topic, kind, refs = report_args(text)
         return assistant.plan_report(topic, kind, doc_refs=refs or None, filters=filters)
-    return assistant.plan_ask(text, filters, history=history_text(turns), search_query=search_query_for(turns))
+    if clarifier is None:
+        return assistant.plan_ask(text, filters, history=history_text(turns), search_query=search_query_for(turns))
+    clarified = clarifier.handle([(t.role, t.text) for t in turns], user=user, filters=filters)
+    if clarified.ask:                       # câu hỏi lại phải đứng đầu tin nhắn: lượt sau nhận ra nó qua MARKER
+        return Plan(direct=_with_notes(clarified.ask, clarified.notes))
+    turns = [Turn(r, x) for r, x in clarified.turns]
+    plan = assistant.plan_ask(turns[-1].text, filters, history=history_text(turns), search_query=search_query_for(turns))
+    if plan.system:
+        plan.notes[:0] = clarified.notes
+    else:                                   # trả thẳng (không tìm thấy, liệt kê) không in ghi chú: gắn vào nội dung
+        plan.direct = _with_notes(plan.direct, clarified.notes)
+    return plan
+
+
+def _with_notes(text: str, notes: List[str]) -> str:
+    return text + "".join(f"\n\n> {n}" for n in notes)
 
 
 def _denied(feature: str) -> str:
     return (f"Tài khoản của bạn chưa được cấp quyền dùng chức năng **{FEATURE_NAMES.get(feature, feature)}**. "
             "Liên hệ quản trị hệ thống nếu cần.")
+
+
+def _shape(message: dict) -> str:
+    """Cấu trúc một tin nhắn để chẩn đoán (loại phần nội dung, độ dài), KHÔNG ghi nội dung."""
+    content = message.get("content")
+    if isinstance(content, str):
+        return f"{message.get('role')}: chữ {len(content)} ký tự"
+    parts = []
+    for p in content if isinstance(content, list) else []:
+        if not isinstance(p, dict):
+            continue
+        t = p.get("type", "?")
+        if t == "text":
+            parts.append(f"text({len(p.get('text', ''))})")
+        elif t == "file" and isinstance(p.get("file"), dict):
+            parts.append(f"file({len(p['file'].get('file_data', ''))} b64)")
+        else:
+            parts.append(t)
+    return f"{message.get('role')}: [{', '.join(parts)}]"
+
+
+@dataclass
+class FileFeatures:
+    """File đính kèm (src/files): phân tích văn bản PDF/DOCX gửi lên, chuẩn hóa Excel theo mẫu."""
+    store: UploadStore
+    links: Optional[FileLinks] = None
+    synonyms: Optional[Path] = None
+    max_bytes: int = 20 * 1024 * 1024
+    review_sections: int = 8
+    is_blocked: Optional[Callable[[str], bool]] = None    # md5 → file nằm trong danh sách tài liệu mật
+    scan: Optional[ScanReader] = None                       # đọc trang scan (src/files/scan.py); None = không đọc
+
+
+Reply = Callable[[List[str]], Iterator[str]]             # nhận danh sách doc_id đã dùng (bổ sung dần, để ghi nhật ký)
+
+
+def _text(text: str) -> Reply:
+    return lambda used: iter([text])
+
+
+def file_reply(ff: FileFeatures, assistant: DocumentAssistant, msgs: List[Message], user: str,
+               filters: Optional[Filters], features: Optional[FrozenSet[str]]) -> Optional[Reply]:
+    """Trả lời cho tin nhắn có file đính kèm, hoặc lượt trả lời bảng ghép cột Excel; None = xử lý như câu hỏi thường."""
+    last = msgs[-1] if msgs and msgs[-1].role == "user" else None
+    if last is None:
+        return None
+    if not last.files:
+        if last.errors:
+            return _text("\n".join(last.errors))
+        prev = next((m for m in reversed(msgs[:-1]) if m.role == "assistant"), None)
+        if prev is None or not ExcelFlow.pending(prev.text):
+            return None
+        history = [f for m in msgs[:-1] if m.role == "user" for f in m.files]
+        text = _excel(ff, assistant, last.text).handle(user, prev.text, last.text, history)
+        return _text(text) if text is not None else None
+    if features is not None and "hoi_dap" not in features:
+        return _text(_denied("hoi_dap"))
+    warn = "".join(f"> {e}\n\n" for e in last.errors)
+    docs, sheets = split_kinds(last.files)
+    if sheets:
+        return _text(warn + _excel(ff, assistant, last.text, sheets).start(user, sheets, last.text))
+    att = docs[0]
+    if len(docs) > 1:
+        warn += f"> Mỗi lần chỉ phân tích một văn bản; đang dùng `{att.name}`.\n\n"
+    pages = read_pages(att)
+    scans = scan_pages(pages) if att.kind == PDF else []
+    flow = ReviewFlow(assistant, max_sections=ff.review_sections)
+    external = getattr(assistant.llm, "external", False)
+
+    def run(used: List[str]) -> Iterator[str]:
+        if warn:
+            yield warn
+        if scans and ff.scan is not None and ff.scan.enabled:
+            yield f"> `{att.name}` có {len(scans)}/{len(pages)} trang là bản scan, đang nhận dạng chữ…\n\n"
+            try:
+                for i, t in ff.scan.read(att, scans, last.text, ff.is_blocked).items():
+                    pages[i] = t
+            except ScanRefused as e:
+                yield str(e)
+                return
+            if ff.scan.mode == "rapidocr":
+                yield "> Bản scan được đọc bằng OCR trên máy: chữ có thể mất dấu, kết quả phân tích kém chính xác hơn.\n\n"
+        text = "\n".join(pages).strip()
+        if len(text) < 200:
+            yield (f"Không đọc được chữ trong `{att.name}` (bản scan chưa có lớp chữ và chức năng đọc bản scan đang tắt). "
+                   "Hãy gửi bản PDF có chữ hoặc file Word.")
+            return
+        reason = secret_reason(att, text, last.text, ff.is_blocked)
+        if reason and external:
+            yield (f"Không phân tích `{att.name}`: {reason}, nên nội dung không được gửi tới dịch vụ AI bên ngoài. "
+                   "Cần dùng LLM nội bộ để phân tích tài liệu mật.")
+            return
+        yield from flow.stream(att, text, last.text, filters, used)
+    return run
+
+
+def _excel(ff: FileFeatures, assistant: DocumentAssistant, user_text: str, files=()) -> ExcelFlow:
+    """Tầng 4 (AI đề xuất ghép cột) gửi tên cột và vài giá trị mẫu tới LLM: qua bộ chặn như mọi nội dung khác,
+    và tắt hẳn khi người gửi đánh dấu tài liệu mật mà LLM ở bên ngoài."""
+    md5s = [f.md5 for f in files]
+    secret = any(secret_reason(f, "", user_text) for f in files)
+
+    def complete(system: str, user: str) -> str:
+        assistant._check_outbound(md5s)
+        return assistant.llm.complete(system, user, temperature=0)
+
+    use_llm = not (secret and getattr(assistant.llm, "external", False))
+    return ExcelFlow(ff.store, ff.links, ff.synonyms, complete if use_llm else None)
 
 
 NOT_REGISTERED = ("Tài khoản của bạn chưa được cấp quyền tra cứu kho tài liệu nội bộ. "
@@ -191,9 +321,11 @@ def _chunk(cid: str, model: str, content: Optional[str] = None, finish: Optional
 def create_app(assistant_factory, api_key: str, links: Optional[DocumentLinks] = None,
                policy: Union[AccessPolicy, PolicySource, None] = None, access_log: Optional[AccessLog] = None,
                user_header: str = "x-user-email", link_ttl_hours: float = 24,
-               registrations: Optional[Registrations] = None) -> Starlette:
+               registrations: Optional[Registrations] = None, clarifier: Optional[Clarifier] = None,
+               files: Optional[FileFeatures] = None) -> Starlette:
     """policy: bảng phân quyền cố định, hoặc PolicySource (tự nạp lại khi file cấu hình đổi, vd sau khi duyệt khai báo).
-    registrations: bật lệnh /phongban, /choduyet, /duyet, /tuchoi và hướng dẫn khai báo cho người dùng mới."""
+    registrations: bật lệnh /phongban, /choduyet, /duyet, /tuchoi và hướng dẫn khai báo cho người dùng mới.
+    clarifier: hỏi lại viết tắt lạ thay vì đoán (src.map.clarify)."""
     source = policy if isinstance(policy, PolicySource) else None
     fixed = policy if isinstance(policy, AccessPolicy) else AccessPolicy(enabled=False)
     current_policy = source.get if source else (lambda: fixed)
@@ -250,7 +382,10 @@ def create_app(assistant_factory, api_key: str, links: Optional[DocumentLinks] =
         if not isinstance(body, dict):
             return JSONResponse({"error": {"message": "Body phải là object JSON"}}, status_code=400)
         model = body.get("model") if body.get("model") in MODELS else "hanoi-metro-hoi-dap"
-        turns = parse_turns(body.get("messages") or [])
+        raw_messages = [m for m in body.get("messages") or [] if isinstance(m, dict)]
+        logger.info(f"Yêu cầu {body.get('model')}: tin nhắn cuối = {_shape(raw_messages[-1]) if raw_messages else '-'}")
+        msgs = parse_messages(raw_messages, files.max_bytes) if files is not None else []
+        turns = [Turn(m.role, m.text) for m in msgs] if files is not None else parse_turns(raw_messages)
         cid = f"chatcmpl-{uuid.uuid4().hex[:24]}"
         if not turns or turns[-1].role != "user":
             turns.append(Turn("user", ""))
@@ -276,7 +411,14 @@ def create_app(assistant_factory, api_key: str, links: Optional[DocumentLinks] =
                     ttl = int(link_ttl_hours * 3600)
                     assistant.linker = lambda doc_id, name, pages: links.url(doc_id, name, pages, principal.user_key, ttl)
             try:
-                plan = build_plan(assistant, model, turns, filters, features)
+                reply = file_reply(files, assistant, msgs, principal.user_key, filters, features) if files else None
+                if reply is not None:
+                    used: List[str] = []
+                    yield from reply(used)
+                    if pol.enabled:
+                        access_log.write(principal, model, used, "tep")
+                    return
+                plan = build_plan(assistant, model, turns, filters, features, clarifier, email)
                 if pol.enabled:
                     access_log.write(principal, model, plan.doc_ids, "ok")
                 yield from assistant.run_stream(plan)
@@ -315,11 +457,41 @@ def create_app(assistant_factory, api_key: str, links: Optional[DocumentLinks] =
         return FileResponse(path, media_type=media_type(path), filename=name, content_disposition_type="inline",
                             headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
 
+    async def result_file(request: Request):
+        """Tải file kết quả (Excel đã chuẩn hóa): liên kết ký theo người dùng, có hạn dùng."""
+        if files is None or files.links is None:
+            return PlainTextResponse("Chức năng tải file kết quả đang tắt.", status_code=404)
+        q = request.query_params
+        status, path, name = files.links.resolve(request.path_params["fid"], q.get("u", ""), q.get("e", ""), q.get("k", ""))
+        if status == 403:
+            return PlainTextResponse("Liên kết không hợp lệ hoặc đã hết hạn.", status_code=403)
+        if status != 200 or path is None:
+            return PlainTextResponse("File đã hết hạn lưu tạm.", status_code=404)
+        return FileResponse(path, media_type=file_media_type(name), filename=name,
+                            headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
+
     return Starlette(routes=[
         Route("/v1/models", models, methods=["GET"]),
         Route("/v1/chat/completions", chat, methods=["POST"]),
         Route("/tai-lieu/{doc_id}/{name}", document, methods=["GET"]),
+        Route("/tep/{fid}/{name}", result_file, methods=["GET"]),
     ])
+
+
+def file_features(blocklist, host: str, port: int) -> Optional[FileFeatures]:
+    cfg = settings.agent
+    if not cfg.files_enabled:
+        return None
+    root = lambda p: Path(p) if Path(p).is_absolute() else settings.project_root / p
+    store = UploadStore(root(cfg.upload_dir), cfg.upload_ttl_hours)
+    removed = store.cleanup()
+    if removed:
+        logger.info(f"Đã xóa {removed} file tạm quá hạn trong {store.root}")
+    base = cfg.doc_link_base_url or f"http://{'127.0.0.1' if host in ('0.0.0.0', '::') else host}:{port}"
+    links = FileLinks(cfg.doc_link_secret, base, store, cfg.upload_ttl_hours) if cfg.doc_link_secret else None
+    scan = ScanReader(cfg.upload_ocr, cfg.upload_ocr_max_pages, vlm_factory)
+    return FileFeatures(store, links, root(cfg.excel_columns_path), cfg.upload_max_mb * 1024 * 1024,
+                        cfg.review_max_sections, blocklist.is_blocked, scan)
 
 
 def document_links(blocklist, host: str, port: int) -> Optional[DocumentLinks]:
@@ -360,8 +532,11 @@ def main() -> None:
         logger.info(f"Mở tài liệu gốc từ trích dẫn: {links.base_url}/tai-lieu/… (thư mục: {', '.join(map(str, links.roots))})")
     else:
         logger.warning("Không có DOC_LINK_SECRET/GATEWAY_API_KEY: trích dẫn hiển thị dạng chữ, không mở được file gốc.")
+    files = file_features(rt.blocklist, args.host, args.port)
+    if files:
+        logger.info(f"Nhận file đính kèm (PDF/DOCX/XLSX ≤ {cfg.upload_max_mb} MB), lưu tạm ở {files.store.root}")
     uvicorn.run(create_app(lambda: rt.assistant, settings.agent.gateway_api_key, links, policy, access_log,
-                           cfg.access_user_header.lower(), cfg.doc_link_ttl_hours, registrations),
+                           cfg.access_user_header.lower(), cfg.doc_link_ttl_hours, registrations, rt.clarifier, files),
                 host=args.host, port=args.port, log_level="info")
 
 

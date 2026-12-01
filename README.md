@@ -467,3 +467,97 @@ python -m src.indexing.enrich xuat-kiem-tra
 Mỗi văn bản chỉ một phòng chủ trì (mô hình trả nhiều phòng → giữ phòng đầu, các phòng sau chuyển sang phối hợp).
 Đổi cách đọc kết quả thì áp lại lên phản hồi gốc đã lưu, không gọi API: `python -m src.indexing.enrich tinh-lai-ai`.
 Phiếu kiểm tra đã có người điền (cột `dung_*`, `phong_dung`, `ghi_chu`) không bị ghi đè.
+
+## 13. Bản đồ thực thể (`src/map/`)
+
+Câu hỏi nhắc tới cơ quan, phòng ban, xí nghiệp, tuyến, ga, dự án hay người ký sẽ được **tra bản đồ trước**. Bộ tìm kiếm lai chạy trong các văn bản bản đồ chỉ ra, rồi lấy thêm từ toàn kho cho đủ số kết quả, nên bản đồ còn thiếu cạnh cũng không làm mất kết quả. Quyền xem vẫn do bộ lọc quyền quyết định, bản đồ không nới quyền. Thiết kế theo tài liệu *Bản đồ thực thể theo 120 tiêu chí*.
+
+| Bảng | Nội dung |
+|---|---|
+| `entities` | Mỗi thực thể một dòng: `co_quan`, `don_vi`, `nguoi`, `linh_vuc`, `tuyen`, `dia_diem`, `du_an`, `su_kien`; có thực thể cha (ga → tuyến, dự án → tuyến) |
+| `entity_aliases` | Các cách viết khác ("Sở GTVT" = "Sở Giao thông vận tải"), kèm nguồn `luat` / `duyet` |
+| `doc_entities` | Văn bản, vai trò và thực thể: `ban_hanh`, `chu_quan`, `gui`, `noi_nhan`, `de_biet`, `soan_thao`, `nguoi_ky`, `dia_danh`, `chu_tri`, `phoi_hop`, `linh_vuc_chinh`, `linh_vuc_lien_quan`, `thuoc_tuyen`, `thuoc_du_an`, `nhac_toi` |
+| `documents` (+3 cột) | `huong`, `muc_nhay_cam` (M0–M3), `trang_thai_hieu_luc` |
+
+Danh mục cố định gồm `config/access/phong_ban.yaml`, `config/map/linh_vuc.yaml` (17 lĩnh vực) và `config/map/thuc_the.yaml` (cơ quan hay gặp, tuyến, dự án, ga, depot, cách viết khác của phòng ban). Khi cơ cấu tổ chức đổi, chỉ cần sửa các file này rồi dựng lại; không gọi API và không phải nhúng lại văn bản.
+
+```powershell
+python -m src.map dung                 # dựng / dựng lại bản đồ (toàn kho ~2 phút, không gọi API)
+python -m src.map thong-ke             # số thực thể theo loại, số cạnh theo vai trò
+python -m src.map tim "Sở GTVT"        # tên → thực thể → số văn bản theo vai trò
+python -m src.map xuat --loai co_quan  # danh sách cơ quan gom tự động để người duyệt gộp trùng (data/map/)
+python -m src.map gop <ma_nguon> <ma_dich> --nguoi <email>
+python -m src.map them-ten <entity_id> "<cách viết>" --nguoi <email>
+```
+
+**Nguồn và độ tin cậy của từng loại cạnh**
+
+- Cạnh `luat` lấy từ tiêu đề và cuối văn bản đã bóc (cơ quan, Kính gửi, Nơi nhận, dòng "Lưu:", người ký), mã tài liệu và từ khóa lĩnh vực.
+- Cạnh `chu_tri` và `phoi_hop` chép từ gợi ý AI đã có, mang nguồn `ai`. Chúng chỉ dùng để tìm và hiển thị, không dùng cho phân quyền.
+- Cạnh người duyệt sửa (`duyet`) không bị lần dựng sau ghi đè.
+- `muc_nhay_cam` siết chặt tự động: văn bản có số CCCD được xếp M3. Cột này chỉ để lọc và hiển thị.
+
+Tắt bản đồ bằng `ENTITY_MAP=off`. Bản đồ hiện chỉ chạy trên `KEYWORD_BACKEND=sqlite`; với PostgreSQL thì bảng đã được tạo nhưng các hàm đọc/ghi chưa viết.
+
+**Hỏi lại viết tắt lạ (`src/map/clarify.py`)**
+
+Trong mô hình `hanoi-metro-hoi-dap`, câu hỏi có một viết tắt mà agent không hiểu được thì agent không đoán mà hỏi lại người dùng. Agent coi là "không hiểu được" khi từ đó không có trong bản đồ, không có trong từ điển viết tắt đã duyệt, và không xuất hiện trong phần kho người hỏi được xem. Câu hỏi lại kèm vài đơn vị/cơ quan có cách viết gần giống. Người dùng trả lời bằng số thứ tự, tên hoặc nghĩa đầy đủ, hoặc *bỏ qua*.
+
+- Nghĩa người dùng chọn được dùng ngay, nhưng **chỉ trong cuộc trò chuyện đó**, và được ghi vào `data/map/ten_cho_duyet.json`. Sổ này chỉ ghi từ, nghĩa và email người xác nhận, không ghi nội dung câu hỏi.
+- Người khác hỏi cùng từ vẫn được hỏi lại; mỗi lần xác nhận cùng nghĩa sẽ tăng số đếm trong sổ để người duyệt tham khảo.
+- Chỉ sau khi cán bộ duyệt, cách viết mới dùng chung cho mọi người, ngay lập tức, không phải khởi động lại:
+
+```powershell
+python -m src.map cho-duyet                                   # mục chờ duyệt, nhiều người xác nhận lên trước
+python -m src.map duyet-ten <ma> --nguoi <email>              # duyệt như người dùng chọn
+python -m src.map duyet-ten <ma> --nguoi <email> --thuc-the don_vi:XN2   # sửa: là tên của thực thể này
+python -m src.map duyet-ten <ma> --nguoi <email> --nghia "nghĩa đầy đủ"  # sửa: là viết tắt có nghĩa này
+python -m src.map tu-choi-ten <ma> --nguoi <email> --ly-do "..."
+```
+
+Duyệt tên thực thể thì cách viết được ghi vào `entity_aliases` với nguồn `duyet`, lần dựng bản đồ sau không xóa. Duyệt nghĩa thì mục được ghi vào `synonym_dict.json` (`approved: true`); phần mở rộng truy vấn theo từ điển có hiệu lực sau khi khởi động lại gateway. Tắt chức năng bằng `CLARIFY_TERMS=off`.
+
+## 14. File đính kèm (`src/files/`)
+
+Trong LibreChat, chọn mô hình Hanoi Metro → biểu tượng đính kèm → **From Local Computer**. Nhờ `defaultLLMDeliveryPath.fallback: provider` khai báo cho endpoint, LibreChat gửi nguyên file (base64) trong tin nhắn thay vì tự trích chữ; gateway đọc file ngay trong yêu cầu, không cần sửa LibreChat. Cấu hình phía LibreChat nằm ở `fileConfig.endpoints."Hanoi Metro"` trong `librechat.yaml` (PDF, DOCX, XLSX; tối đa 2 file, 20 MB).
+
+**Phân tích văn bản và cho ý kiến** – gửi 1 file PDF (có lớp chữ) hoặc DOCX, kèm câu như "cho ý kiến về phương án này":
+
+1. LLM rút tóm tắt, câu hỏi của người gửi, các mục chính và số hiệu được viện dẫn (tối đa `REVIEW_MAX_SECTIONS` mục).
+2. Số hiệu được viện dẫn tra chính xác trong kho (chỉ phần người hỏi được xem).
+3. Mỗi mục được tìm bằng bộ tìm lai sẵn có (bản đồ, từ khóa, vector; lọc quyền), rồi LLM đối chiếu: Phù hợp / Mâu thuẫn / Thiếu / Chưa có căn cứ trong kho, có trích dẫn [n]. Mục không tìm thấy tài liệu thì không gọi LLM.
+4. LLM viết rủi ro và ý kiến đề xuất từ bảng đối chiếu. Nguồn [n] đánh số chung, danh sách nguồn do code ghép.
+
+Số lượt LLM = 1 + số mục có tài liệu + 1. File có dấu chỉ độ mật (dòng "MẬT", "TỐI MẬT", "TUYỆT MẬT"), người gửi ghi `#mat`, hoặc md5 nằm trong danh sách chặn thì **không** được gửi tới LLM bên ngoài. PDF scan chưa có lớp chữ chưa được hỗ trợ.
+
+**Chuẩn hóa Excel theo mẫu** – gửi 2 file XLSX: file dữ liệu và file mẫu (tên file mẫu nên có chữ `mau`; không có thì file ít dòng hơn là mẫu). Có thể ghi thêm "sắp xếp theo <cột> giảm dần".
+
+1. Gateway trả bảng ghép cột để xác nhận. Ghép qua 4 tầng: trùng tên → từ điển `config/excel/ten_cot.yaml` → nhận dạng theo dữ liệu (số hiệu, ngày, số) → AI đề xuất (đánh dấu cần xem). Cột STT tự đánh số.
+2. Người dùng trả lời **đồng ý**, sửa từng dòng (`Ghi chú = F`, `Người ký = bỏ`), hoặc **hủy**.
+3. Code ghi dữ liệu vào bản sao file mẫu, giữ định dạng dòng đầu của mẫu: ngày và số kiểu Việt Nam được chuyển đúng kiểu, ô không chuyển được giữ nguyên giá trị gốc và được liệt kê theo số dòng. Cột mẫu có tên kết thúc bằng `*` là cột bắt buộc: báo số ô còn trống.
+4. File kết quả tải qua liên kết `/tep/...` ký theo người dùng, hết hạn sau `UPLOAD_TTL_HOURS`. Cần `DOC_LINK_SECRET` hoặc `GATEWAY_API_KEY`.
+
+File gửi lên và file kết quả được lưu tạm trong `UPLOAD_DIR` (mỗi người một thư mục tên băm), không lập chỉ mục, quá hạn thì không mở được nữa và bị xóa khi gateway khởi động hoặc trong lần dọn định kỳ (mỗi giờ tối đa một lần). Nhật ký truy cập ghi kết quả `tep` và các văn bản kho đã dùng, không ghi nội dung file. Hai tính năng cần quyền `hoi_dap`. Tắt bằng `FILES_ENABLED=off`.
+
+**PDF scan gửi lên** (`src/files/scan.py`). Trang không có lớp chữ được đọc theo `UPLOAD_OCR`:
+
+| Cách | Thời gian / trang | Chất lượng |
+|---|---|---|
+| `vlm` (mặc định) | ~12 s | Gần như đúng hoàn toàn, khoảng 0,00075 USD/trang |
+| `rapidocr` | 7–10 s | Mất dấu tiếng Việt, dính chữ |
+| `off` | – | Không đọc trang scan |
+
+Số đo lấy trên trang scan thật trong kho. VLM nội bộ qwen2.5vl:3b chậm (~160 s/trang) nên không dùng.
+
+Trước khi gửi ẢNH trang ra ngoài, hệ thống chặn nếu gặp một trong ba trường hợp:
+- md5 của file nằm trong danh sách chặn;
+- người gửi ghi `#mat`;
+- RapidOCR trên máy thấy dấu "MẬT / TỐI MẬT / TUYỆT MẬT" ở trang scan đầu.
+
+Chi phí tính chung hạn mức `VLM_BUDGET_USD` và sổ `vlm_ledger.db` với lúc nạp kho; gửi lại cùng file thì không tốn thêm. Tối đa `UPLOAD_OCR_MAX_PAGES` trang mỗi file. `VLM_API_KEY` trống mà VLM dùng chung máy chủ API với LLM thì dùng khóa của LLM.
+
+## 15. Chạy ổn định và tự khởi động
+
+- `start_gateway.bat` tự khởi động lại gateway sau 10 giây nếu bị dừng bất thường (tối đa 20 lần liên tiếp). Nhật ký ghi nối tiếp vào `data/gateway_run.log`, quá 20 MB thì đổi thành `.old`.
+- `start_all.bat /nobrowser` bật Docker, Ollama và gateway mà không mở trình duyệt.
+- `cai_tu_dong_chay.bat` đặt file khởi động vào thư mục Startup của tài khoản hiện tại, không cần quyền quản trị. Trợ lý tự chạy 1 phút sau khi đăng nhập Windows. Gỡ bằng `cai_tu_dong_chay.bat /go`.
