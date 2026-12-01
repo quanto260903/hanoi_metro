@@ -299,6 +299,11 @@ class AgentConfig(BaseModel):
         default_factory=lambda: os.getenv("DOC_ROOTS", "D:/40GB;data/raw_pdfs"),
         description="Các thư mục (cách nhau bởi ;) chứa file gốc được phép mở từ trích dẫn"
     )
+    doc_path_map: str = Field(
+        default_factory=lambda: os.getenv("DOC_PATH_MAP", ""),
+        description="Đổi tiền tố đường dẫn file gốc lưu trong chỉ mục khi chạy ở máy khác, dạng 'cũ=mới;cũ2=mới2' "
+                    "(vd. 'D:/40GB=data/goc'); trống = dùng nguyên đường dẫn trong chỉ mục"
+    )
     access_control: bool = Field(
         default_factory=lambda: os.getenv("ACCESS_CONTROL", "off").strip().lower() in ("1", "on", "true", "bat"),
         description="Bật phân quyền theo phòng ban (src.access). Tắt = mọi người dùng xem toàn bộ kho như trước"

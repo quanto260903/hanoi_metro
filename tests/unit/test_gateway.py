@@ -191,6 +191,27 @@ def test_file_outside_allowed_roots_is_not_served(indexed_store, tmp_path):
     assert status == 404 and path is None
 
 
+def test_index_built_on_windows_opens_file_through_path_map(indexed_store, tmp_path):
+    """Chỉ mục ghi đường dẫn Windows "D:\\40GB\\…"; máy chủ chép kho sang thư mục khác và đặt DOC_PATH_MAP."""
+    from src.gateway.documents import parse_path_map
+    pdf = tmp_path / "goc" / "VP" / "Biên bản.pdf"
+    pdf.parent.mkdir(parents=True)
+    pdf.write_bytes(b"%PDF-1.4 test")
+    doc = indexed_store.get_documents([BB_ID])[BB_ID]
+    with indexed_store._conn() as c:
+        import json as _json
+        c.execute("UPDATE documents SET meta_json=? WHERE doc_id=?",
+                  (_json.dumps(_replace(doc, source_path="D:\\40GB\\VP\\Biên bản.pdf").to_dict(), ensure_ascii=False),
+                   BB_ID))
+    mapping = [(old, tmp_path / new) for old, new in parse_path_map("d:/40gb=goc; ;sai")]
+    links = DocumentLinks.create("bi-mat", "http://h", [tmp_path / "goc"], lambda _: False, mapping)
+    status, path, _ = links.resolve(indexed_store, BB_ID, links.sign(BB_ID))
+    assert status == 200 and path == pdf.resolve()
+    assert links.local_path("D:/40GBX/a.pdf") != (tmp_path / "goc" / "X" / "a.pdf").resolve()  # chỉ khớp trọn tên thư mục
+    no_map = DocumentLinks.create("bi-mat", "http://h", [tmp_path / "goc"], lambda _: False)
+    assert no_map.resolve(indexed_store, BB_ID, no_map.sign(BB_ID))[0] == 404
+
+
 def test_links_disabled_without_secret_keep_plain_citations(indexed_store):
     assert DocumentLinks.create("", "http://h", [], lambda _: False) is None
     client, _ = _client(indexed_store)

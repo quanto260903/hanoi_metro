@@ -38,15 +38,28 @@ class DocumentLinks:
     base_url: str
     roots: Sequence[Path]
     is_blocked: Callable[[str], bool]
+    path_map: Sequence[Tuple[str, Path]] = ()
 
     @classmethod
     def create(cls, secret: str, base_url: str, roots: Sequence[Union[str, Path]],
-               is_blocked: Callable[[str], bool]) -> Optional["DocumentLinks"]:
-        """Không có khóa bí mật thì không tạo liên kết (trích dẫn giữ dạng chữ như trước)."""
+               is_blocked: Callable[[str], bool],
+               path_map: Sequence[Tuple[str, Union[str, Path]]] = ()) -> Optional["DocumentLinks"]:
+        """Không có khóa bí mật thì không tạo liên kết (trích dẫn giữ dạng chữ như trước).
+        path_map: [(tiền tố cũ, thư mục mới)] khi chỉ mục dựng ở máy khác (vd. Windows "D:/40GB" → máy chủ Linux)."""
         if not secret:
             return None
         key = hmac.new(secret.encode(), b"hanoi-metro/doc-links/v1", hashlib.sha256).digest()
-        return cls(key, base_url.rstrip("/"), [Path(r).resolve() for r in roots if str(r).strip()], is_blocked)
+        mapping = [(_norm(old).rstrip("/"), Path(new).resolve()) for old, new in path_map if str(old).strip()]
+        return cls(key, base_url.rstrip("/"), [Path(r).resolve() for r in roots if str(r).strip()], is_blocked,
+                   sorted(mapping, key=lambda m: -len(m[0])))
+
+    def local_path(self, source_path: str) -> Path:
+        """Đường dẫn trong chỉ mục → file trên máy này (áp tiền tố dài nhất khớp; so không phân biệt hoa thường)."""
+        src = _norm(source_path)
+        for old, new in self.path_map:
+            if src.lower() == old.lower() or src.lower().startswith(old.lower() + "/"):
+                return (new / src[len(old):].lstrip("/")).resolve()
+        return Path(source_path).resolve()
 
     def sign(self, doc_id: str, user: str = "", expires: int = 0) -> str:
         msg = doc_id if not user else f"{doc_id}|{user}|{expires}"
@@ -86,10 +99,24 @@ class DocumentLinks:
         doc = store.get_documents([doc_id]).get(doc_id)
         if not doc or not doc.source_path:
             return 404, None, ""
-        path = Path(doc.source_path).resolve()
+        path = self.local_path(doc.source_path)
         if not self._allowed(path) or not path.is_file():
             return 404, None, ""
         return 200, path, doc.source_file or path.name
+
+
+def _norm(path: Union[str, Path]) -> str:
+    return str(path).replace("\\", "/")
+
+
+def parse_path_map(spec: str) -> list:
+    """'D:/40GB=data/goc;E:/kho=/srv/kho' → [("D:/40GB", "data/goc"), ("E:/kho", "/srv/kho")]."""
+    pairs = []
+    for item in (spec or "").split(";"):
+        old, sep, new = item.partition("=")
+        if sep and old.strip() and new.strip():
+            pairs.append((old.strip(), new.strip()))
+    return pairs
 
 
 def media_type(path: Path) -> str:

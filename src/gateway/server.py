@@ -43,7 +43,7 @@ from src.files.scan import ScanReader, ScanRefused, scan_pages, vlm_factory
 from src.files.excel_flow import ExcelFlow
 from src.files.review import ReviewFlow
 from src.files.uploads import FileLinks, UploadStore, media_type as file_media_type
-from src.gateway.documents import DocumentLinks, media_type
+from src.gateway.documents import DocumentLinks, media_type, parse_path_map
 from src.map.clarify import Clarifier
 from src.store.base import Filters, access_allows
 from src.text.codes import extract_codes
@@ -498,7 +498,9 @@ def document_links(blocklist, host: str, port: int) -> Optional[DocumentLinks]:
     cfg = settings.agent
     roots = [Path(r) if Path(r).is_absolute() else settings.project_root / r for r in cfg.doc_roots.split(";") if r.strip()]
     base = cfg.doc_link_base_url or f"http://{'127.0.0.1' if host in ('0.0.0.0', '::') else host}:{port}"
-    return DocumentLinks.create(cfg.doc_link_secret, base, roots, blocklist.is_blocked)
+    path_map = [(old, new if Path(new).is_absolute() else settings.project_root / new)
+                for old, new in parse_path_map(cfg.doc_path_map)]
+    return DocumentLinks.create(cfg.doc_link_secret, base, roots, blocklist.is_blocked, path_map)
 
 
 def main() -> None:
