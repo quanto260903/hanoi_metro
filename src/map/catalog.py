@@ -32,12 +32,27 @@ def auto_id(loai: str, name: str) -> str:
     return f"{loai}:auto-{hashlib.md5(alias_key(name).encode()).hexdigest()[:10]}"
 
 
+# Từ chung chỉ loại tổ chức / phương hướng: một tên gọi CHỈ gồm các từ này ("cong ty", "tap doan", "uy ban nhan dan")
+# khớp với mọi câu nhắc tới một công ty bất kỳ – thực thể tự gom từ OCR hay mang những tên như vậy.
+GENERIC_WORDS = {"cong", "ty", "tap", "doan", "ngan", "hang", "lien", "danh", "co", "phan", "tnhh", "mtv", "to", "chuc",
+                 "don", "vi", "uy", "ban", "nhan", "dan", "so", "bo", "cuc", "tong", "dong", "tay", "nam", "bac", "trung"}
+# Một âm tiết tiếng Việt (đã bỏ dấu): "dong" là cả Đông, đồng, động… nên một chữ như vậy không đủ đặc trưng.
+# Mã viết tắt (tcns, khda, vtqlpt, atcl) không phải âm tiết nên vẫn được nhận.
+_RX_SYLLABLE = re.compile(r"^(ngh|ng|nh|ch|gh|gi|kh|ph|qu|th|tr|[bcdghklmnprstvx])?[aeiouy]{1,3}(ng|nh|ch|[cmnpt])?$")
+
+
 def distinctive(key: str) -> bool:
-    """Cách viết đủ đặc trưng để nhận trong câu chữ: từ 2 từ trở lên, hoặc một từ ≥ 4 ký tự / có chữ số (xn3, tcns)."""
+    """Cách viết đủ đặc trưng để nhận trong câu chữ: từ 2 từ trở lên, hoặc một từ ≥ 4 ký tự / có chữ số (xn3, tcns).
+    Không nhận: tên chỉ gồm từ chung (GENERIC_WORDS), tên một chữ là một âm tiết tiếng Việt thông thường."""
     words = key.split()
+    if not words or all(w in GENERIC_WORDS for w in words):
+        return False
     if len(words) >= 2:
         return True
-    return bool(words) and (len(words[0]) >= 4 or (len(words[0]) >= 3 and any(ch.isdigit() for ch in words[0])))
+    w = words[0]
+    if any(ch.isdigit() for ch in w):
+        return len(w) >= 3
+    return len(w) >= 4 and not _RX_SYLLABLE.match(w)
 
 
 @dataclass

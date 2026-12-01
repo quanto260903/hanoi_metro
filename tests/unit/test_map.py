@@ -242,3 +242,14 @@ def test_sql_intersection_matches_python_and_caps(tmp_path):
     assert fast.doc_ids == slow.doc_ids == expect and not fast.too_broad
     broad = EntityMap(st, max_docs=5).scope("Tuyến thử 2")
     assert broad.too_broad and broad.doc_ids == set()
+
+
+def test_generic_and_syllable_aliases_are_not_matched():
+    from src.map.catalog import AliasMatcher, distinctive
+    for key in ("cong ty", "tap doan", "uy ban nhan dan", "cong ty tnhh mtv", "dong", "nam"):
+        assert not distinctive(key), key
+    for key in ("tcns", "khda", "vtqlpt", "xn3", "van phong", "so xay dung", "ha dong"):
+        assert distinctive(key), key
+    m = AliasMatcher([("dong", "dia_diem:auto-1"), ("cong ty", "co_quan:auto-2"), ("ha dong", "dia_diem:HD")])
+    assert m.find("Hợp đồng với Công ty SAMAN") == []
+    assert [e for e, _, _ in m.find("ga Hà Đông")] == ["dia_diem:HD"]
