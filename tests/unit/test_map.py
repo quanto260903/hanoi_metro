@@ -222,6 +222,14 @@ def test_unit_scope_includes_its_line_only_without_role_hint(mapped, tmp_path):
     assert unit_lines(tmp_path / "khong_co") == {}
 
 
+def test_document_titles_are_not_collected_as_agencies():
+    from src.map.build import _agency
+    assert not _agency("BẢN GHI NHỚ HỢP TÁC")
+    assert not _agency("Biên bản cuộc họp giữa PIC, UJV, HMC")
+    assert not _agency("Quyết định số 7517/QĐ-STC ngày 18/5/2026 của Sở Tài chính")
+    assert _agency("Ban Quản lý đường sắt đô thị Hà Nội") and _agency("Sở Tài chính Hà Nội")
+
+
 def test_strip_phrases_keeps_topic_words():
     assert strip_phrases("Hiện trạng của hạ tầng truyền dẫn của xí nghiệp 2A như thế nào", ["xi nghiep 2a"]) == \
         "Hiện trạng của hạ tầng truyền dẫn như thế nào"

@@ -47,9 +47,15 @@ def _whole(matcher: AliasMatcher, name: str) -> Optional[str]:
     return hits[0] if hits else None
 
 
+# Tiêu đề văn bản bị bóc nhầm thành tên cơ quan ("BẢN GHI NHỚ HỢP TÁC" khớp từ khóa "ban "): không gom thành cơ quan
+_RX_DOC_TITLE = re.compile(
+    r"^(ban ghi nho|bien ban|thoa thuan|hop dong|quyet dinh|cong van|to trinh|thong bao|ke hoach|bao cao|giay moi|"
+    r"phu luc|phieu trinh|de an|du thao|chuong trinh|ban sao|ban dang ky|ban tiep thu|ban so sanh|ban ke)\b")
+
+
 def _agency(name: str) -> bool:
     from src.indexing.enrich import looks_like_agency
-    return looks_like_agency(name)
+    return looks_like_agency(name) and not _RX_DOC_TITLE.match(alias_key(name))
 
 
 class _Doc:

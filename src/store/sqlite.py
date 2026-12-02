@@ -460,6 +460,27 @@ class SQLiteStore:
                                        r["loai_han"] or "", r["trang"], r["nguon"], r["doc_id"]))
         return out
 
+    def tasks_query(self, filters: Filters, phong: Sequence[str] = (), month: str = "", limit: int = 100
+                    ) -> Tuple[List[DocTask], int]:
+        """Nhiệm vụ theo phòng (mã) và tháng ("2026-10": văn bản ban hành trong tháng HOẶC hạn rơi vào tháng).
+        Luôn qua bộ lọc văn bản (quyền xem, mức mật…) như tìm kiếm. → (nhiệm vụ, tổng số khớp)."""
+        where, args = self._filter_sql(filters, alias="d.")
+        if phong:
+            norm = "(';' || replace(replace(coalesce(t.phong, ''), ',', ';'), ' ', '') || ';')"
+            where.append("(" + " OR ".join(f"instr({norm}, ?) > 0" for _ in phong) + ")")
+            args.extend(f";{p};" for p in phong)
+        if month:
+            where.append("(coalesce(d.ngay_ban_hanh, '') LIKE ? OR coalesce(t.han, '') LIKE ?)")
+            args.extend([f"{month}%", f"{month}%"])
+        clause = (" WHERE " + " AND ".join(where)) if where else ""
+        base = f"FROM doc_tasks t JOIN documents d ON d.doc_id = t.doc_id{clause}"
+        with self._conn() as c:
+            total = c.execute(f"SELECT COUNT(*) {base}", args).fetchone()[0]
+            rows = c.execute(f"SELECT t.* {base} ORDER BY (coalesce(t.han, '') = ''), t.han, d.ngay_ban_hanh, t.doc_id, "
+                             "t.rowid LIMIT ?", [*args, limit]).fetchall()
+        return [DocTask(r["phong"] or "", r["nguoi"] or "", r["noi_dung"] or "", r["han"] or "", r["loai_han"] or "",
+                        r["trang"], r["nguon"], r["doc_id"]) for r in rows], total
+
     # ------------------------------------------------------------------ bản đồ thực thể (src.map)
     def upsert_entities(self, entities: Sequence[Entity], nguon: str = NGUON_LUAT) -> int:
         """Thêm/cập nhật thực thể và cách viết khác. Thực thể người duyệt đã gộp (con_hieu_luc = 0) giữ nguyên."""

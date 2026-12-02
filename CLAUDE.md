@@ -81,6 +81,11 @@ LibreChat → [1] gateway, quyền → [2] hỏi lại từ lạ? ──có─�
 - Không hỏi lại khi: tin nhắn dài hơn `CLARIFY_MAX_WORDS` (40 từ, tức là nội dung dán vào), hoặc từ nằm trong cụm tên
   tổ chức ("Công ty SAMAN", "CÔNG TY SAMAN ABE", "ABE Co., Ltd", "Liên danh A – B"); xem `_org_name`.
 
+**Rẽ nhánh câu hỏi nhiệm vụ** (`src/agent/tasks.py`, `DocumentAssistant.plan_tasks`): câu "nhiệm vụ/việc được giao cho
+<phòng> <tháng/năm>" không đi tìm đoạn văn mà truy vấn thẳng bảng `doc_tasks` (`SQLiteStore.tasks_query`, có lọc quyền),
+trả bảng nhiệm vụ + nguồn, không gọi LLM. Tháng không kèm năm → năm gần nhất đã qua tháng đó (ghi chú cho người hỏi).
+Câu hỏi "văn bản … về giao việc" (không có chữ "nhiệm vụ") vẫn đi luồng tìm văn bản. Phòng được giao do AI trích, chưa duyệt.
+
 **Bước 3 – Phân tích câu hỏi** (`src/retrieval/query.py`, `parse_query` → `ParsedQuery`)
 - Tách ra số hiệu và mã, các thuật ngữ, loại văn bản, năm, và ý định liệt kê.
 - Mở rộng viết tắt theo hai chiều bằng từ điển, chỉ dùng mục đã duyệt (`src/text/abbrev.py`). Ví dụ AFC ↔

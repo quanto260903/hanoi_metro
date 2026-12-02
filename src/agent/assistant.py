@@ -261,6 +261,40 @@ class DocumentAssistant:
         docs, total = self.engine.list_documents(q, filters, limit=limit)
         return Answer(format_listing(docs, total))
 
+    # ------------------------------------------------------------------ nhiệm vụ được giao (src/agent/tasks.py)
+    def task_query(self, question: str):
+        """Câu hỏi "nhiệm vụ được giao cho <phòng> <tháng/năm>" → TaskQuery; loại câu khác hoặc kho không hỗ trợ → None."""
+        if not hasattr(self.store, "tasks_query"):
+            return None
+        from src.agent.tasks import parse_task_question, unit_resolver
+        return parse_task_question(question, unit_resolver(getattr(self.engine, "entity_map", None)))
+
+    def plan_tasks(self, q, filters: Optional[Filters] = None, limit: int = 60) -> "Plan":
+        """Liệt kê nhiệm vụ từ bảng doc_tasks theo phòng + thời gian (có lọc quyền), không gọi LLM."""
+        from src.agent.tasks import format_tasks
+        tasks, total = self.store.tasks_query(filters or Filters(), [code for code, _ in q.units], q.period, limit=limit)
+        docs = self.store.get_documents(list(dict.fromkeys(t.doc_id for t in tasks)))
+        sources: Dict[str, Source] = {}
+
+        def cite(doc_id: str, page: Optional[int]) -> int:
+            if doc_id not in sources:
+                d = docs[doc_id]
+                pages = str(page or 1)
+                sources[doc_id] = Source(len(sources) + 1, f"{d.so_hieu + ' – ' if d.so_hieu else ''}{d.source_file}, "
+                                         f"trang {pages}", doc_id, "", d.source_file, pages)
+            return sources[doc_id].n
+
+        text = format_tasks(q, [t for t in tasks if t.doc_id in docs], total, docs, cite)
+        notes = ["Đơn vị được giao do AI trích từ nội dung văn bản, chưa được cán bộ duyệt; mở văn bản gốc để kiểm tra."]
+        if q.year_assumed:
+            notes.append(f"Câu hỏi không nêu năm nên hiểu là tháng {q.month}/{q.year}; ghi rõ năm nếu cần năm khác.")
+        if not q.units:
+            notes.append("Câu hỏi không nêu phòng/đơn vị cụ thể nên liệt kê nhiệm vụ của mọi đơn vị.")
+        if sources:
+            text += "\n\n" + sources_block(list(sources.values()), linker=self.linker)
+        text += "\n\n" + "\n".join(f"> {n}" for n in notes)
+        return Plan(direct=text, extra_doc_ids=list(sources))
+
     # ------------------------------------------------------------------ chạy kế hoạch sinh nội dung
     def run(self, plan: "Plan") -> Answer:
         """Sinh trọn câu trả lời (CLI, MCP)."""
@@ -307,6 +341,9 @@ class DocumentAssistant:
     # ------------------------------------------------------------------ hỏi đáp
     def plan_ask(self, question: str, filters: Optional[Filters] = None, history: str = "",
                  search_query: Optional[str] = None) -> "Plan":
+        task_q = self.task_query(search_query or question)
+        if task_q is not None:
+            return self.plan_tasks(task_q, filters)
         res = self.engine.search(search_query or question, filters)
         notes = [f"Nhánh tìm kiếm '{b}' đang lỗi; kết quả chỉ từ nhánh còn lại." for b in res.degraded]
         if res.map_scope is not None and res.map_scope.doc_ids and not res.map_scope.too_broad:
