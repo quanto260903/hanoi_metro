@@ -9,8 +9,8 @@ from src.access.policy import load_policy
 from src.indexing.models import Chunk, DocRecord, ParentSection
 from src.map.build import build_map, map_document
 from src.map.catalog import AliasMatcher, load_catalog
-from src.map.lookup import EntityMap
-from src.retrieval.engine import SearchEngine
+from src.map.lookup import EntityMap, strip_phrases, unit_lines
+from src.retrieval.engine import SearchConfig, SearchEngine
 from src.store.base import NGUON_AI, NGUON_DUYET, NGUON_LUAT, AccessScope, DocEntity, DocField, Filters, alias_key
 from src.text.abbrev import AbbreviationDictionary
 
@@ -205,6 +205,41 @@ def test_listing_uses_map_scope_without_name_keywords(mapped):
     engine = _engine(mapped, EntityMap(mapped))
     docs, total = engine.list_documents(engine.parse("liệt kê văn bản gửi Xí nghiệp Vận hành Tuyến 2A"))
     assert total == 1 and docs[0].doc_id == ids(2)
+
+
+def test_unit_scope_includes_its_line_only_without_role_hint(mapped, tmp_path):
+    """"Xí nghiệp 2A" gồm cả văn bản chỉ nhắc tuyến 2A / ga, depot tuyến 2A; "gửi XN2A" vẫn chỉ đúng vai trò nơi nhận."""
+    put(mapped, ids(4), ["Hạ tầng truyền dẫn đã triển khai tại depot Phú Lương."], so_hieu="12/MBF", co_quan="MobiFone",
+        trich_yeu="Khảo sát hạ tầng truyền dẫn", nam=2026, loai_vb="CV")
+    mapped.set_doc_entities(ids(4), [DocEntity("tuyen:T2A", "nhac_toi")], NGUON_LUAT)
+    plain = EntityMap(mapped).scope("hiện trạng truyền dẫn của Xí nghiệp 2A")
+    linked = EntityMap(mapped, related={"don_vi:XN2": ["tuyen:T2A"]}).scope("hiện trạng truyền dẫn của Xí nghiệp 2A")
+    assert ids(4) not in plain.doc_ids and ids(4) in linked.doc_ids and ids(2) in linked.doc_ids
+    roled = EntityMap(mapped, related={"don_vi:XN2": ["tuyen:T2A"]}).scope("văn bản gửi XN2A")
+    assert roled.doc_ids == {ids(2)}
+    (tmp_path / "thuc_the.yaml").write_text("tuyen_cua_don_vi:\n  XN2: T2A\n  XN3: T3\n", encoding="utf-8")
+    assert unit_lines(tmp_path) == {"don_vi:XN2": ["tuyen:T2A"], "don_vi:XN3": ["tuyen:T3"]}
+    assert unit_lines(tmp_path / "khong_co") == {}
+
+
+def test_strip_phrases_keeps_topic_words():
+    assert strip_phrases("Hiện trạng của hạ tầng truyền dẫn của xí nghiệp 2A như thế nào", ["xi nghiep 2a"]) == \
+        "Hiện trạng của hạ tầng truyền dẫn như thế nào"
+    assert strip_phrases("Văn bản gửi Sở GTVT về an toàn", ["so gtvt"]) == "về an toàn"
+    assert strip_phrases("không có tên nào", ["xi nghiep 2a"]) == "không có tên nào"
+
+
+def test_map_scope_keeps_global_slots_and_ranks_by_topic(mapped):
+    """Văn bản đúng chủ đề nằm ngoài phạm vi bản đồ vẫn được lấy từ toàn kho; phạm vi không chiếm hết k."""
+    put(mapped, ids(5), ["Hạ tầng truyền dẫn cáp quang đã triển khai tại trụ sở và hai depot."], so_hieu="13/MBF",
+        co_quan="MobiFone", trich_yeu="Khảo sát hạ tầng truyền dẫn", nam=2026, loai_vb="CV")
+    q = "hạ tầng truyền dẫn cáp quang của Xí nghiệp Vận hành Tuyến 2A"
+    eng = SearchEngine(mapped, [mapped], AbbreviationDictionary([]), entity_map=EntityMap(mapped),
+                       config=SearchConfig(final_k=3, map_global_slots=1))
+    res = eng.search(q)
+    assert res.map_scope is not None and ids(5) not in res.map_scope.doc_ids
+    assert ids(5) in {ev.doc.doc_id for ev in res.evidence}
+    assert eng._topic_query(eng.parse(q), res.map_scope).text == "hạ tầng truyền dẫn cáp quang"
 
 
 def test_broken_map_falls_back_to_plain_search(mapped):

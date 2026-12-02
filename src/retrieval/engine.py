@@ -31,6 +31,9 @@ class SearchConfig:
     # trọng số từng nhánh khi gộp RRF ({} = bằng nhau). Nhánh từ khóa nhiễu với câu hỏi diễn đạt khác chữ:
     # đoạn trùng từ ở cả hai nhánh (hạng trung bình) vượt đoạn vector xếp hạng 1 nếu hai nhánh ngang nhau.
     weights: Dict[str, float] = field(default_factory=dict)
+    # số chỗ trong final_k luôn dành cho kết quả tìm trên toàn kho khi bản đồ đã thu hẹp phạm vi: văn bản đúng chủ đề
+    # nhưng bản đồ chưa nối với thực thể (thiếu cạnh, văn bản gửi chung cả Công ty) vẫn có cơ hội lọt vào
+    map_global_slots: int = 1
 
 
 @dataclass
@@ -156,12 +159,16 @@ class SearchEngine:
 
         degraded: List[str] = []
         top: List[Evidence] = []
+        rank_q = q
         if scope is not None and scope.doc_ids and not scope.too_broad:
-            top, degraded = self._search(q, replace(f, doc_ids=sorted(scope.doc_ids)), k, branches)
+            # phạm vi đã bảo đảm đúng thực thể: xếp hạng theo phần chủ đề, để tên đơn vị (có trong hàng trăm văn bản)
+            # không lấn át chữ chủ đề; luôn chừa chỗ cho kết quả toàn kho
+            rank_q = self._topic_query(q, scope)
+            keep = max(1, k - max(0, self.cfg.map_global_slots))
+            top, degraded = self._both(q, rank_q, replace(f, doc_ids=sorted(scope.doc_ids)), keep, branches)
         if len(top) < k:
-            more, failed = self._search(q, f, k, branches)
-            seen = {ev.chunk.chunk_id for ev in top}
-            top += [ev for ev in more if ev.chunk.chunk_id not in seen][:k - len(top)]
+            more, failed = self._both(q, rank_q, f, k, branches)
+            top = self._merge(top, more, k) if top else more[:k]   # không qua bản đồ: giữ nguyên một lượt tìm
             degraded = list(dict.fromkeys(degraded + failed))
 
         parent_ids = [ev.chunk.parent_id for ev in top[: self.cfg.parent_expand]]
@@ -173,6 +180,44 @@ class SearchEngine:
 
         listing = self.list_documents(q, f, scope=scope) if q.listing else None
         return SearchResult(q, top, listing, degraded, (time.perf_counter() - started) * 1000, scope)
+
+    def _both(self, q: ParsedQuery, topic: ParsedQuery, f: Filters, k: int,
+              branches: Optional[Sequence[str]]) -> Tuple[List[Evidence], List[str]]:
+        """Tìm bằng cả câu và bằng phần chủ đề (bỏ tên thực thể), xen kẽ kết quả. Cả câu giữ tín hiệu "văn bản CỦA
+        đơn vị" (tên ở phần đầu văn bản); phần chủ đề tránh để tên đơn vị lấn át chữ chủ đề ("hạ tầng truyền dẫn")."""
+        full, degraded = self._search(q, f, k, branches)
+        if topic is q:
+            return full, degraded
+        alt, failed = self._search(topic, f, k, branches)
+        mixed = [ev for pair in zip(full, alt) for ev in pair] + full[len(alt):] + alt[len(full):]
+        return self._merge([], mixed, k), list(dict.fromkeys(degraded + failed))
+
+    def _merge(self, top: List[Evidence], more: Sequence[Evidence], k: int) -> List[Evidence]:
+        """Nối kết quả lượt sau vào lượt trước: bỏ đoạn trùng, giữ giới hạn số đoạn mỗi văn bản, tối đa k."""
+        out = list(top)
+        seen = {ev.chunk.chunk_id for ev in out}
+        per_doc: Dict[str, int] = {}
+        for ev in out:
+            per_doc[ev.doc.doc_id] = per_doc.get(ev.doc.doc_id, 0) + 1
+        for ev in more:
+            if len(out) >= k:
+                break
+            if ev.chunk.chunk_id in seen or per_doc.get(ev.doc.doc_id, 0) >= self.cfg.max_per_doc:
+                continue
+            out.append(ev)
+            seen.add(ev.chunk.chunk_id)
+            per_doc[ev.doc.doc_id] = per_doc.get(ev.doc.doc_id, 0) + 1
+        return out
+
+    def _topic_query(self, q: ParsedQuery, scope) -> ParsedQuery:
+        """Câu hỏi bỏ tên thực thể bản đồ đã nhận (giữ số hiệu, năm, loại văn bản…); còn dưới 2 từ thì giữ nguyên câu."""
+        from src.map.lookup import strip_phrases
+        from src.store.base import alias_key
+        topic = strip_phrases(q.text, [h.matched for h in scope.hits])
+        if topic == q.text or len(alias_key(topic).split()) < 2:
+            return q
+        t = self.parse(topic)
+        return replace(q, text=t.text, terms=t.terms, expansions=t.expansions)
 
     def _search(self, q: ParsedQuery, f: Filters, k: int,
                 branches: Optional[Sequence[str]]) -> Tuple[List[Evidence], List[str]]:

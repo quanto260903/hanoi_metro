@@ -66,7 +66,8 @@ class Runtime:
             abbrev=AbbreviationDictionary.load(r.synonym_dict_path),
             reranker=self._reranker(),
             config=SearchConfig(rrf_k=r.rrf_k, branch_k=r.branch_k, max_per_doc=r.max_chunks_per_doc,
-                                final_k=r.final_k, parent_expand=r.parent_expand, weights=parse_weights(r.rrf_weights)),
+                                final_k=r.final_k, parent_expand=r.parent_expand, weights=parse_weights(r.rrf_weights),
+                                map_global_slots=r.map_global_slots),
             entity_map=self.entity_map,
         )
 
@@ -76,8 +77,9 @@ class Runtime:
         r = self.settings.retrieval
         if not r.entity_map or r.keyword_backend == "postgres":
             return None
-        from src.map.lookup import EntityMap
-        return EntityMap(self.store, max_docs=r.map_max_docs)
+        from src.map.lookup import EntityMap, unit_lines
+        map_dir = r.map_config_dir if r.map_config_dir.is_absolute() else self.settings.project_root / r.map_config_dir
+        return EntityMap(self.store, max_docs=r.map_max_docs, related=unit_lines(map_dir))
 
     @cached_property
     def clarifier(self):

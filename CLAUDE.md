@@ -93,10 +93,16 @@ LibreChat → [1] gateway, quyền → [2] hỏi lại từ lạ? ──có─�
 - Gợi ý vai trò lấy từ chữ đứng trước hoặc sau tên ("gửi", "của", ...). Thực thể con được tính vào.
   Nhiều thực thể thì lấy giao các tập văn bản.
 - Ra một tập `doc_ids` làm **phạm vi ưu tiên**. Tập lớn hơn `ENTITY_MAP_MAX_DOCS` (1500) bị coi là quá rộng và bỏ qua.
+- Đơn vị vận hành kéo theo tuyến của nó (`tuyen_cua_don_vi` trong `config/map/thuc_the.yaml`, `EntityMap.related`):
+  "Xí nghiệp 2A" gồm cả văn bản về tuyến 2A, ga và depot tuyến 2A. Chỉ áp dụng khi câu không gợi ý vai trò ("gửi XN2A").
 - Danh mục tên gọi nằm trong `config/map/` và bảng `entity_aliases` (SQLite), nạp lại mỗi 5 phút.
 
 **Bước 5 – Tìm lai** (`src/retrieval/engine.py`, `SearchEngine.search`)
-- Lượt 1 tìm trong phạm vi bản đồ. Lượt 2 tìm trên toàn kho để bù cho đủ k=8.
+- Lượt 1 tìm trong phạm vi bản đồ, lấy tối đa k − `MAP_GLOBAL_SLOTS` (mặc định 1) đoạn. Lượt 2 tìm trên toàn kho
+  để bù cho đủ k=8, nên văn bản đúng chủ đề mà bản đồ chưa nối (văn bản gửi chung cả Công ty) vẫn có chỗ.
+- Khi có phạm vi bản đồ, mỗi lượt chạy **hai câu tìm** rồi xen kẽ kết quả (`_both`): cả câu, và phần chủ đề đã bỏ
+  tên thực thể (`strip_phrases`). Chỉ dùng phần chủ đề thì mất tín hiệu "văn bản CỦA đơn vị" (đo: R@10 câu có tên
+  đơn vị 77% → 70%); chỉ dùng cả câu thì tên đơn vị lấn át chủ đề ("hạ tầng truyền dẫn của XN2A" ra thông báo chung).
 - Hai nhánh tìm:
   - Nhánh vector: Qdrant, bge-m3 dense 1024 chiều kèm sparse.
   - Nhánh từ khóa (`KEYWORD_BACKEND=sqlite`): khớp mã chính xác, rồi FTS BM25 (tiêu đề hệ số 3),
@@ -155,6 +161,17 @@ và phần file. `file_reply` chạy **trước** `build_plan`. Nếu nó trả 
 - Tra viết tắt dùng khóa chính xác (bộ nhớ hoặc SQL), không dùng vector. Vector chỉ dùng ở Bước 5, khi đã biết nghĩa.
 - Giữ SQLite (sau này PostgreSQL, `src/store/postgres.py`). `src/store/mongo_map.py` chỉ để benchmark,
   không phải hướng chính.
+
+## Kho văn bản và tình trạng bóc tách (đo 02/12/2026)
+
+- Kho gốc `D:\40GB`: 23.363 PDF, 274 .docx, 93 .xlsx. Chỉ mục có 3.101 văn bản: 2.915 PDF + 186 Word/Excel.
+- Word/Excel: `python -m src.ingestion.office chay` (src/ingestion/office.py) chuyển sang Markdown cùng định dạng PDF
+  (thư mục văn thư và "Nguồn cho AI", trừ thư mục thử nghiệm và thư mục cá nhân), rồi `src.cli index --dir data/corpus_md`,
+  `src.indexing.enrich chay [--ai] --doc-file …`, `src.map dung`. Bản .doc/.xls cũ và 7 file hỏng chưa đọc được.
+- **1.126/2.915 PDF trong chỉ mục ở trạng thái `partial`**: chỉ có trang có sẵn chữ, ~22.800 trang scan chưa gửi VLM
+  (ví dụ phụ lục tài sản tuyến 2A mất trang tiêu đề và mục "Hệ thống truyền dẫn"). Đọc bù: `src.ingestion.corpus`
+  (batch-submit/collect rồi assemble, index) – tốn phí VLM, cần người quyết định.
+- 18.796 PDF chỉ là ảnh scan chưa từng OCR (phần lớn có thể là bản trùng) – chưa vào chỉ mục.
 
 ## Giới hạn đã biết
 

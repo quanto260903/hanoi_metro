@@ -344,8 +344,14 @@ python -m src.ingestion.corpus batch-submit --batch-pages 500 --max-batches 2   
 python -m src.ingestion.corpus batch-collect                # nhận kết quả (chạy lại tới khi hết Batch đang mở)
 python -m src.ingestion.corpus vlm-sync --workers 6         # hoặc gọi trực tiếp (nhanh, giá thường)
 python -m src.ingestion.corpus assemble                     # ghép Markdown các file đủ trang
+python -m src.ingestion.office chay                         # file Word (.docx) / Excel (.xlsx) → Markdown cùng định dạng
 python -m src.cli index --dir data/corpus_md                # nạp chỉ mục
 ```
+
+File Word/Excel (`src/ingestion/office.py`): chạy trên máy, không gọi API. Cùng phạm vi thư mục với PDF (văn thư,
+"Nguồn cho AI"; trừ thư mục thử nghiệm dùng một lần), mỗi nội dung một lần (md5), bỏ qua file trong danh sách chặn và file
+có dòng dấu MẬT đứng riêng. Word giữ tiêu đề, đoạn, bảng (cả file là "trang 1"); Excel mỗi sheet là một trang.
+Bản `.doc`/`.xls` định dạng cũ chưa đọc được.
 
 - Batch: mỗi lô ≤ 500 trang và ≤ 180 MB (giới hạn file 200 MB); kiểm tra danh sách chặn từng trang và hạn mức
   `VLM_BUDGET_USD` (tính cả lô đang chờ) trước khi gửi; file JSONL chứa ảnh bị xóa ngay sau khi tải lên. Trang lỗi trong lô

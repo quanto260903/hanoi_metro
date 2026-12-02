@@ -255,6 +255,10 @@ class RetrievalConfig(BaseModel):
         default_factory=lambda: int(os.getenv("ENTITY_MAP_MAX_DOCS", "1500")),
         description="Bản đồ chỉ ra nhiều văn bản hơn số này thì không thu hẹp phạm vi tìm (quá rộng, không có ích)"
     )
+    map_global_slots: int = Field(
+        default_factory=lambda: int(os.getenv("MAP_GLOBAL_SLOTS", "1")),
+        description="Khi bản đồ thu hẹp phạm vi: số kết quả (trong SEARCH_FINAL_K) luôn lấy từ toàn kho; 0 = như cũ"
+    )
     clarify_terms: bool = Field(
         default_factory=lambda: os.getenv("CLARIFY_TERMS", "on").lower() not in ("off", "0", "false"),
         description="Hỏi lại người dùng khi câu hỏi có viết tắt lạ (không có trong bản đồ, từ điển, kho văn bản) thay vì đoán"

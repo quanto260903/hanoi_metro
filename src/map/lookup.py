@@ -78,11 +78,15 @@ class MapScope:
 
 
 class EntityMap:
-    def __init__(self, store, company_id: str = "co_quan:DSHN", max_docs: int = 1500, reload_seconds: float = 300.0):
+    def __init__(self, store, company_id: str = "co_quan:DSHN", max_docs: int = 1500, reload_seconds: float = 300.0,
+                 related: Optional[Dict[str, Sequence[str]]] = None):
+        """related: thực thể → thực thể đi kèm khi hỏi không kèm vai trò, ví dụ đơn vị vận hành → tuyến của nó
+        ("Xí nghiệp 2A" gồm cả văn bản về tuyến 2A, ga và depot tuyến 2A: config/map/thuc_the.yaml, tuyen_cua_don_vi)."""
         self.store = store
         self.company_id = company_id
         self.max_docs = max_docs
         self.reload_seconds = reload_seconds
+        self.related = {k: list(v) for k, v in (related or {}).items()}
         self._matcher: Optional[AliasMatcher] = None
         self._forms: Optional[List[Tuple[str, str]]] = None
         self._loaded = 0.0
@@ -161,7 +165,7 @@ class EntityMap:
         hits: List[MapHit] = []
         groups: Dict[str, Set[str]] = {}
         for eid, key, roles in found:
-            docs = self.store.docs_for_entities([eid], vai_tro=list(roles) if roles else None)
+            docs = self.store.docs_for_entities(self._with_related(eid, roles), vai_tro=list(roles) if roles else None)
             hits.append(MapHit(entities[eid], key, roles, len(docs)))
             groups.setdefault(key, set()).update(docs)
         doc_ids: Optional[Set[str]] = None
@@ -178,7 +182,7 @@ class EntityMap:
         size: Dict[str, int] = {}
         cap = self.max_docs * 10          # chỉ cần biết nhóm nào nhỏ hơn: không đếm hết thực thể rất lớn
         for eid, key, roles in found:
-            ids = self.store.expand_entities([eid])
+            ids = self.store.expand_entities(self._with_related(eid, roles))
             role_list = list(roles) if roles else None
             n = self.store.count_docs_for_entities(ids, vai_tro=role_list, descendants=False, cap=cap)
             hits.append(MapHit(entities[eid], key, roles, n))
@@ -188,6 +192,10 @@ class EntityMap:
         rows = self.store.docs_for_entity_groups(ordered, descendants=False, limit=self.max_docs + 1)
         too_broad = len(rows) > self.max_docs
         return MapScope(hits, set() if too_broad else set(rows), too_broad=too_broad)
+
+    def _with_related(self, eid: str, roles: Optional[Tuple[str, ...]]) -> List[str]:
+        """Có gợi ý vai trò ("do XN2A ban hành") thì chỉ tính đúng thực thể đó; tuyến không có vai trò ban hành/nhận."""
+        return [eid] if roles else [eid, *self.related.get(eid, ())]
 
     def lookup(self, name: str, limit: int = 10) -> List[Dict]:
         """Tra một tên (cho agent / dòng lệnh): thực thể khớp + số văn bản theo vai trò."""
@@ -200,6 +208,38 @@ class EntityMap:
 # Chữ chỉ vai trò / chung chung: đã được bản đồ xử lý, không dùng làm từ khóa lọc thêm khi liệt kê
 _ROLE_WORDS = {"van", "ban", "hanh", "gui", "kinh", "cho", "toi", "den", "ve", "do", "boi", "ky", "nguoi",
                "chu", "tri", "phoi", "hop", "voi", "cua", "lien", "quan", "nhac"}
+
+
+def unit_lines(map_dir) -> Dict[str, List[str]]:
+    """Đơn vị vận hành → tuyến của nó (thuc_the.yaml, tuyen_cua_don_vi): {"don_vi:XN2": ["tuyen:T2A"]}."""
+    from pathlib import Path
+    import yaml
+    path = Path(map_dir) / "thuc_the.yaml"
+    if not path.exists():
+        return {}
+    raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    return {f"don_vi:{u}": [f"tuyen:{t}"] for u, t in (raw.get("tuyen_cua_don_vi") or {}).items() if u and t}
+
+
+def strip_phrases(text: str, phrases: Sequence[str]) -> str:
+    """Bỏ các cụm tên đã khớp bản đồ (dạng bỏ dấu, theo đúng thứ tự từ) và chữ nối đứng ngay trước nó ("của", "gửi"),
+    giữ phần chủ đề: "Hiện trạng hạ tầng truyền dẫn của xí nghiệp 2A" → "Hiện trạng hạ tầng truyền dẫn"."""
+    words = text.split()
+    keys = [alias_key(w) for w in words]
+    drop = [False] * len(words)
+    for phrase in sorted({p for p in phrases if p}, key=lambda p: -len(p.split())):
+        target = phrase.split()
+        flat: List[Tuple[int, str]] = [(i, part) for i, k in enumerate(keys) for part in k.split()]
+        for s in range(len(flat) - len(target) + 1):
+            if [p for _, p in flat[s:s + len(target)]] == target:
+                idx = sorted({flat[j][0] for j in range(s, s + len(target))})
+                for i in idx:
+                    drop[i] = True
+                j = idx[0] - 1
+                while j >= 0 and keys[j] in _ROLE_WORDS and not drop[j]:
+                    drop[j] = True
+                    j -= 1
+    return " ".join(w for w, d in zip(words, drop) if not d)
 
 
 def strip_matched(keywords: str, words: Sequence[str]) -> str:
