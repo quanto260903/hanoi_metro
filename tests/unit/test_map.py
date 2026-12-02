@@ -250,6 +250,29 @@ def test_map_scope_keeps_global_slots_and_ranks_by_topic(mapped):
     assert eng._topic_query(eng.parse(q), res.map_scope).text == "hạ tầng truyền dẫn cáp quang"
 
 
+def test_question_year_and_asked_type_are_preferred_not_hard_filters(store):
+    """"Thông báo nào … năm 2025": văn bản khớp năm + loại đứng trước, văn bản chưa có năm/loại vẫn còn trong kết quả."""
+    from src.retrieval.query import asked_types
+    assert asked_types("Báo cáo nào tổng kết hoạt động tháng 9?") == ["BC"]
+    assert asked_types("Tìm cho tôi các quyết định về giá vé") == ["QĐ"]
+    assert asked_types("Văn bản của Phòng Kế hoạch Dự án về góp ý dự thảo hợp đồng") == []
+    put(store, ids(1), ["Lịch kiểm tra an toàn thang cuốn các nhà ga."], so_hieu="1/TB-ĐSHN", nam=2024, loai_vb="TB")
+    put(store, ids(2), ["Lịch kiểm tra an toàn thang cuốn các nhà ga."], so_hieu="2/TB-ĐSHN", nam=2025, loai_vb="TB")
+    put(store, ids(3), ["Lịch kiểm tra an toàn thang cuốn các nhà ga."], so_hieu="3/CV-ĐSHN", nam=2025, loai_vb="CV")
+    put(store, ids(4), ["Lịch kiểm tra an toàn thang cuốn các nhà ga."])                     # chưa có năm, chưa có loại
+    eng = SearchEngine(store, [store], AbbreviationDictionary([]), config=SearchConfig(final_k=4))
+    res = eng.search("Thông báo nào về lịch kiểm tra an toàn thang cuốn năm 2025")
+    got = [ev.doc.doc_id for ev in res.evidence]
+    assert got[0] == ids(2) and set(got) == {ids(1), ids(2), ids(3), ids(4)}
+
+
+def test_dateline_place_does_not_narrow_scope(mapped):
+    mapped.upsert_entities([type(mapped.entities(["tuyen:T3"])["tuyen:T3"])("dia_diem:auto-hanoi", "dia_diem", "Hà Nội",
+                                                                            aliases=["Hà Nội"])])
+    mapped.set_doc_entities(ids(1), [DocEntity("dia_diem:auto-hanoi", "dia_danh")], NGUON_LUAT)
+    assert EntityMap(mapped).scope("chuyên mục truyền thông về đồng hành cùng Hà Nội") is None
+
+
 def test_broken_map_falls_back_to_plain_search(mapped):
     class Broken:
         def scope(self, text):

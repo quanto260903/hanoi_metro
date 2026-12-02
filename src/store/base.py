@@ -53,6 +53,9 @@ class ParsedQuery:
     years: List[int] = field(default_factory=list)
     listing: bool = False                                   # "tất cả / liệt kê / danh sách"
     huong_vb: List[str] = field(default_factory=list)       # "công văn đến", "văn bản đi"
+    # loại văn bản là ĐỐI TƯỢNG được hỏi ("Báo cáo nào…", "Tìm quyết định về…"), khác loai_vb (mọi chữ loại văn bản
+    # trong câu, kể cả "góp ý dự thảo hợp đồng") – hỏi đáp chỉ ưu tiên theo loai_hoi
+    loai_hoi: List[str] = field(default_factory=list)
 
 
 Ranked = List[Tuple[str, int]]

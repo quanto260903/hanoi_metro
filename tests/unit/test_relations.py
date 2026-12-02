@@ -1,0 +1,55 @@
+"""Hỏi quan hệ giữa các văn bản (src/agent/relations.py, DocumentAssistant.plan_relations) – dữ liệu giả."""
+from conftest import FakeLLM
+from src.agent.assistant import DocumentAssistant
+from src.agent.relations import parse_relation_question
+from src.config import AgentConfig
+from src.retrieval.engine import SearchEngine
+from src.store.base import NGUON_LUAT, AccessScope, DocRelation, Filters
+from src.text.abbrev import AbbreviationDictionary
+from test_map import ids, put
+
+
+def test_parse_direction_and_kind():
+    r = parse_relation_question("Văn bản nào thay thế Quyết định 21/2023/QĐ-UBND?")
+    assert (r.code, r.kinds, r.direction) == ("21/2023/QĐ-UBND", ["thay_the"], "in")
+    assert parse_relation_question("Căn cứ ban hành 2351/QĐ-ĐSHN là gì?").direction == "out"
+    assert parse_relation_question("2133/ĐSĐT-KHTH trả lời văn bản nào").direction == "out"
+    assert parse_relation_question("QĐ 3852/QĐ-SGTVT bị bãi bỏ bởi văn bản nào").direction == "in"
+    st = parse_relation_question("1488/QĐ-ĐSHN có còn hiệu lực không")
+    assert st.status and st.direction == "in" and "thay_the" in st.kinds
+    assert parse_relation_question("Văn bản 638/TB-ĐSHN về việc gì?") is None          # không hỏi quan hệ
+    assert parse_relation_question("Văn bản nào thay thế quy chế cũ?") is None           # không có số hiệu
+
+
+def _store(store):
+    put(store, ids(1), ["Quyết định về quy trình vận hành."], so_hieu="10/QĐ-ĐSHN", ngay_ban_hanh="2025-03-01", nam=2025,
+        trich_yeu="Quy trình vận hành tuyến")
+    put(store, ids(2), ["Thay thế Quyết định số 10/QĐ-ĐSHN."], so_hieu="20/QĐ-ĐSHN", ngay_ban_hanh="2026-02-01", nam=2026,
+        trich_yeu="Quy trình vận hành tuyến (sửa đổi)")
+    put(store, ids(3), ["Văn bản nội bộ cũng thay thế 10/QĐ-ĐSHN."], so_hieu="30/QĐ-ĐSHN", ngay_ban_hanh="2026-03-01", nam=2026)
+    store.set_doc_relations(ids(1), [DocRelation("can_cu", "15/2023/NĐ-CP", "", 1)], NGUON_LUAT)
+    store.set_doc_relations(ids(2), [DocRelation("thay_the", "10/QĐ-ĐSHN", ids(1), 1),
+                                     DocRelation("can_cu", "15/2023/NĐ-CP", "", 1)], NGUON_LUAT)
+    store.set_doc_relations(ids(3), [DocRelation("thay_the", "10/QĐ-ĐSHN", ids(1), 1)], NGUON_LUAT)
+    llm = FakeLLM()
+    return DocumentAssistant(SearchEngine(store, [store], AbbreviationDictionary([])), store, llm, AgentConfig()), llm
+
+
+def test_incoming_and_outgoing_relations_without_llm(store):
+    assistant, llm = _store(store)
+    plan = assistant.plan_ask("Văn bản nào thay thế Quyết định 10/QĐ-ĐSHN?", Filters())
+    assert not plan.system and llm.calls == []
+    assert "bị thay thế bởi" in plan.direct and "20/QĐ-ĐSHN" in plan.direct and "30/QĐ-ĐSHN" in plan.direct
+    out = assistant.plan_ask("Căn cứ ban hành 10/QĐ-ĐSHN là gì?", Filters()).direct
+    assert "căn cứ vào" in out and "15/2023/NĐ-CP" in out and "chưa có trong kho" in out
+    assert "20/QĐ-ĐSHN" not in out                                    # chiều đi ra không lẫn chiều đi vào
+
+
+def test_relations_respect_access(store):
+    assistant, _ = _store(store)
+    f = Filters(access=AccessScope(doc_ids=frozenset({ids(1), ids(2)})))
+    text = assistant.plan_ask("Văn bản nào thay thế Quyết định 10/QĐ-ĐSHN?", f).direct
+    assert "20/QĐ-ĐSHN" in text and "30/QĐ-ĐSHN" not in text          # văn bản không được xem không lộ ra
+    hidden = Filters(access=AccessScope(doc_ids=frozenset({ids(2)})))
+    text = assistant.plan_ask("Căn cứ ban hành 10/QĐ-ĐSHN là gì?", hidden).direct
+    assert "không có trong phần kho bạn được xem" in text and "15/2023/NĐ-CP" not in text

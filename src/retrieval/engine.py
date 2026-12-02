@@ -157,19 +157,18 @@ class SearchEngine:
         k = k or self.cfg.final_k
         scope = self.map_scope(q, f)
 
-        degraded: List[str] = []
-        top: List[Evidence] = []
-        rank_q = q
-        if scope is not None and scope.doc_ids and not scope.too_broad:
-            # phạm vi đã bảo đảm đúng thực thể: xếp hạng theo phần chủ đề, để tên đơn vị (có trong hàng trăm văn bản)
-            # không lấn át chữ chủ đề; luôn chừa chỗ cho kết quả toàn kho
-            rank_q = self._topic_query(q, scope)
-            keep = max(1, k - max(0, self.cfg.map_global_slots))
-            top, degraded = self._both(q, rank_q, replace(f, doc_ids=sorted(scope.doc_ids)), keep, branches)
-        if len(top) < k:
-            more, failed = self._both(q, rank_q, f, k, branches)
-            top = self._merge(top, more, k) if top else more[:k]   # không qua bản đồ: giữ nguyên một lượt tìm
+        # năm, loại văn bản được hỏi, hướng đến/đi nêu trong câu: xen kẽ kết quả khớp điều kiện (đứng trước) với kết quả
+        # không lọc. Không lọc cứng, cũng không để phần khớp chiếm hết chỗ: 30% văn bản chưa có năm, 43% chưa có loại,
+        # 34% chưa rõ hướng – đáp án có thể nằm ở phần chưa gán (đo: lọc trước rồi mới bù làm câu tự nhiên tụt 30% → 23%)
+        prefer = self._preferred(q, f)
+        if prefer is not None:
+            first, degraded = self._retrieve(q, prefer, k, branches, scope)
+            plain, failed = self._retrieve(q, f, k, branches, scope)
+            mixed = [ev for pair in zip(first, plain) for ev in pair] + first[len(plain):] + plain[len(first):]
+            top = self._merge([], mixed, k)
             degraded = list(dict.fromkeys(degraded + failed))
+        else:
+            top, degraded = self._retrieve(q, f, k, branches, scope)
 
         parent_ids = [ev.chunk.parent_id for ev in top[: self.cfg.parent_expand]]
         parents = self.store.get_parents(list(dict.fromkeys(parent_ids)))
@@ -180,6 +179,34 @@ class SearchEngine:
 
         listing = self.list_documents(q, f, scope=scope) if q.listing else None
         return SearchResult(q, top, listing, degraded, (time.perf_counter() - started) * 1000, scope)
+
+    def _retrieve(self, q: ParsedQuery, f: Filters, k: int, branches: Optional[Sequence[str]],
+                  scope) -> Tuple[List[Evidence], List[str]]:
+        """Phạm vi bản đồ trước (xếp hạng cả câu + phần chủ đề, chừa chỗ cho toàn kho), rồi bù từ toàn kho cho đủ k."""
+        degraded: List[str] = []
+        top: List[Evidence] = []
+        rank_q = q
+        if scope is not None and scope.doc_ids and not scope.too_broad:
+            rank_q = self._topic_query(q, scope)
+            keep = max(1, k - max(0, self.cfg.map_global_slots))
+            top, degraded = self._both(q, rank_q, replace(f, doc_ids=sorted(scope.doc_ids)), keep, branches)
+        if len(top) < k:
+            more, failed = self._both(q, rank_q, f, k, branches)
+            top = self._merge(top, more, k) if top else more[:k]   # không qua bản đồ: giữ nguyên một lượt tìm
+            degraded = list(dict.fromkeys(degraded + failed))
+        return top, degraded
+
+    @staticmethod
+    def _preferred(q: ParsedQuery, f: Filters) -> Optional[Filters]:
+        """Bộ lọc ưu tiên từ câu hỏi (chỉ thêm điều kiện người gọi chưa đặt); None khi câu không nêu gì."""
+        changes = {}
+        if q.years and not (f.year_from or f.year_to):
+            changes.update(year_from=min(q.years), year_to=max(q.years))
+        if q.loai_hoi and not f.loai_vb:
+            changes["loai_vb"] = list(q.loai_hoi)
+        if q.huong_vb and not f.huong_vb:
+            changes["huong_vb"] = list(q.huong_vb)
+        return replace(f, **changes) if changes else None
 
     def _both(self, q: ParsedQuery, topic: ParsedQuery, f: Filters, k: int,
               branches: Optional[Sequence[str]]) -> Tuple[List[Evidence], List[str]]:

@@ -20,6 +20,18 @@ _RX_YEAR = re.compile(r"(?<![\d/.-])((?:19|20)\d{2})(?![\d/-])")
 _RX_HUONG = re.compile(r"\b(?:cong van|van ban|cv|vb|thu)\s+(di|den|noi bo)\b")
 _HUONG = {"di": "di", "den": "den", "noi bo": "noi_bo"}
 _LISTING_WORDS = {"tất", "cả", "liệt", "kê", "danh", "sách", "toàn", "bộ", "năm", "thống"}
+_LOAI_ALT = "|".join(_LOAI_WORDS)
+# loại văn bản đứng ở vị trí đối tượng được hỏi: đầu câu (sau "tìm", "liệt kê", "các"…) hoặc ngay trước "nào"
+_RX_ASKED_START = re.compile(rf"^(?:(?:hay\s+)?(?:tim|liet ke|cho toi xem|xem)\s+)?(?:cho toi\s+)?(?:cac\s+|nhung\s+)?({_LOAI_ALT})\b")
+_RX_ASKED_WHICH = re.compile(rf"\b({_LOAI_ALT})\s+nao\b")
+
+
+def asked_types(text: str) -> List[str]:
+    """Loại văn bản người hỏi muốn tìm ("Báo cáo nào…", "Tìm quyết định về…") – không tính chữ loại văn bản trong
+    phần chủ đề ("văn bản về góp ý dự thảo hợp đồng") hay trong tên đơn vị ("phòng Kế hoạch – Dự án")."""
+    folded = fold(text).strip()
+    words = [m.group(1) for m in (_RX_ASKED_START.match(folded),) if m] + _RX_ASKED_WHICH.findall(folded)
+    return list(dict.fromkeys(_LOAI_WORDS[w] for w in words))
 
 
 def parse_query(text: str, abbrev: AbbreviationDictionary) -> ParsedQuery:
@@ -40,6 +52,7 @@ def parse_query(text: str, abbrev: AbbreviationDictionary) -> ParsedQuery:
         years=years,
         listing=bool(_RX_LISTING.search(folded)),
         huong_vb=list(dict.fromkeys(_HUONG[m] for m in _RX_HUONG.findall(folded))),
+        loai_hoi=asked_types(text),
     )
 
 

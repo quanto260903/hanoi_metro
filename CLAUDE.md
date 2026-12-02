@@ -118,7 +118,11 @@ Câu hỏi "văn bản … về giao việc" (không có chữ "nhiệm vụ") v
   - giữ tối đa 3 đoạn cho mỗi văn bản;
   - với cặp bản Việt/Anh thì ưu tiên bản tiếng Việt.
 - Mở rộng đoạn cha cho 6 kết quả đầu (`SEARCH_PARENT_EXPAND`). Chưa cài reranker.
-- Mọi truy vấn đều mang `Filters` gồm quyền, mức mật và năm. Không bao giờ bỏ qua bộ lọc quyền.
+- Mọi truy vấn đều mang `Filters` quyền và mức mật; không bao giờ bỏ qua bộ lọc quyền. Năm, loại văn bản được hỏi (`loai_hoi`:
+  "Báo cáo nào…", "Tìm quyết định…") và hướng đến/đi trong câu là **ưu tiên**, không lọc cứng (`_preferred`): xen kẽ kết quả
+  khớp với không lọc, vì 30–43% văn bản chưa có các trường này.
+- Câu hỏi quan hệ có số hiệu ("văn bản nào thay thế X", "căn cứ của X", "X còn hiệu lực không") → `src/agent/relations.py`,
+  `plan_relations`: bảng `doc_relations` hai chiều, lọc quyền, không gọi LLM.
 
 **Bước 6 – Viết câu trả lời** (`src/agent/assistant.py`, `prompts.py`, `llm.py`)
 - `build_context` đánh số [n] theo từng văn bản, ngân sách 6000 token (`AGENT_CONTEXT_BUDGET_TOKENS`).

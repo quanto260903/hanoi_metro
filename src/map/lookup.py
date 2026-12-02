@@ -142,6 +142,8 @@ class EntityMap:
         for eid, key, pos in self.matcher().find(text):
             if eid == self.company_id or (eid.split(":", 1)[0] in _NOISE_TYPES and not key.startswith("linh vuc")):
                 continue
+            if eid.startswith("dia_diem:auto-"):   # địa danh dòng "Hà Nội, ngày…": có ở gần như mọi văn bản, không phân biệt
+                continue
             before = " ".join(words[max(0, pos - 3):pos])
             after = " ".join(words[pos + len(key.split()):pos + len(key.split()) + 2])
             roles = next((r for rx, r in _BEFORE if rx.search(before)), None) or \

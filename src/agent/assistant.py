@@ -21,7 +21,7 @@ from src.indexing.enrich import document_warnings
 from src.indexing.models import DocRecord
 from src.retrieval.engine import Evidence, SearchEngine, SearchResult
 from src.store.base import DocumentStore, Filters, access_allows
-from src.text.codes import extract_codes
+from src.text.codes import extract_codes, normalize_code
 from src.text.normalize import approx_tokens, content_terms
 
 logger = logging.getLogger("hanoi_metro.assistant")
@@ -295,6 +295,89 @@ class DocumentAssistant:
         text += "\n\n" + "\n".join(f"> {n}" for n in notes)
         return Plan(direct=text, extra_doc_ids=list(sources))
 
+    # ------------------------------------------------------------------ quan hệ văn bản (src/agent/relations.py)
+    def relation_query(self, question: str):
+        if not (hasattr(self.store, "doc_relations") and hasattr(self.store, "relations_to")):
+            return None
+        from src.agent.relations import parse_relation_question
+        return parse_relation_question(question)
+
+    def plan_relations(self, q, filters: Optional[Filters] = None) -> "Plan":
+        """Bảng quan hệ của văn bản có số hiệu q.code (đi ra / đi vào), lọc quyền xem, không gọi LLM."""
+        from src.agent.relations import relation_label, same_code
+        f = filters or Filters()
+        found = [d for d in self.store.find_documents_by_code(q.code) if same_code(d.so_hieu, q.code)]
+        mine = [d for d in found if self._allowed(d, f)]
+        wanted = lambda r: not q.kinds or r.loai in q.kinds          # noqa: E731
+        rows = []                                                    # (nhãn, số hiệu đích, doc_id đích hoặc "", trang)
+        if q.direction in ("out", "both"):
+            for r in self.store.doc_relations([d.doc_id for d in mine]):
+                if wanted(r):
+                    rows.append((relation_label(r.loai, "out"), r.so_hieu_dich, r.doc_id_dich, r.trang, r.doc_id))
+        if q.direction in ("in", "both"):
+            # văn bản khác ghi quan hệ tới X (kể cả khi X chưa có trong kho / người hỏi không xem được X)
+            incoming = []
+            for d in mine or [None]:
+                incoming += self.store.relations_to(d.doc_id if d else "", d.so_hieu if d else q.code)
+            for r in incoming:
+                if wanted(r):
+                    rows.append((relation_label(r.loai, "in"), "", r.doc_id, r.trang, r.doc_id))
+        other_ids = list(dict.fromkeys(doc_id for _, _, doc_id, _, _ in rows if doc_id))
+        others = {i: d for i, d in self.store.get_documents(other_ids).items() if self._allowed(d, f)}
+
+        sources: Dict[str, Source] = {}
+
+        def cite(doc: DocRecord, page: Optional[int]) -> str:
+            if doc.doc_id not in sources:
+                p = str(page or 1)
+                sources[doc.doc_id] = Source(len(sources) + 1, f"{doc.so_hieu + ' – ' if doc.so_hieu else ''}{doc.source_file}, "
+                                             f"trang {p}", doc.doc_id, "", doc.source_file, p)
+            return f"[{sources[doc.doc_id].n}]"
+
+        head = mine[0] if mine else None
+        title = (f"**Quan hệ của văn bản {head.so_hieu}** – {(head.trich_yeu or head.title)[:160]}"
+                 f"{' (' + _fmt_date(head.ngay_ban_hanh) + ')' if head.ngay_ban_hanh else ''} {cite(head, 1)}"
+                 if head else f"**Quan hệ của văn bản {q.code}** (văn bản này không có trong phần kho bạn được xem)")
+        table, seen = ["| Quan hệ | Văn bản | Ngày | Nội dung |", "|---|---|---|---|"], set()
+        for label, so_hieu, doc_id, page, src in rows:
+            doc = others.get(doc_id)
+            incoming = not so_hieu
+            if incoming and doc is None:
+                continue                                  # văn bản nguồn người hỏi không được xem: không lộ
+            key = (label, doc_id or normalize_code(so_hieu))
+            if key in seen:
+                continue
+            seen.add(key)
+            if doc is not None:
+                name = f"{doc.so_hieu or doc.source_file} {cite(doc, page)}"
+                table.append(f"| {label} | {name.replace('|', '/')} | {_fmt_date(doc.ngay_ban_hanh) or '—'} | "
+                             f"{(doc.trich_yeu or doc.title).replace('|', '/')[:150]} |")
+            else:
+                where = "chưa có trong kho" if not doc_id else "—"
+                table.append(f"| {label} | {so_hieu.replace('|', '/')} | — | ({where}) |")
+        parts = [title]
+        if head is not None and hasattr(self.store, "doc_fields"):
+            st = self.store.doc_fields([head.doc_id], ["trang_thai_hieu_luc", "thay_the_boi"]).get(head.doc_id, {})
+            status = st.get("trang_thai_hieu_luc")
+            names = {"con_hieu_luc": "còn hiệu lực", "bi_thay_the": "đã bị thay thế", "bai_bo": "đã bị bãi bỏ"}
+            if status and status.gia_tri in names:
+                by = st.get("thay_the_boi")
+                parts.append(f"Trạng thái hiệu lực: **{names[status.gia_tri]}**"
+                             + (f" (bởi {by.gia_tri.replace(';', ', ')})" if by and by.gia_tri else "") + ".")
+            elif q.status:
+                parts.append("Trạng thái hiệu lực: **chưa xác định** – kho không có văn bản nào ghi thay thế/bãi bỏ "
+                             "văn bản này; điều đó không chắc chắn là văn bản còn hiệu lực.")
+        if len(table) > 2:
+            parts.append("\n".join(table))
+        else:
+            want = ", ".join(relation_label(k, q.direction if q.direction != "both" else "out") for k in q.kinds) or "nào"
+            parts.append(f"Không tìm thấy quan hệ ({want}) nào được ghi trong các văn bản bạn được xem.")
+        if sources:
+            parts.append(sources_block(list(sources.values()), linker=self.linker))
+        parts.append("> Quan hệ được trích tự động từ nội dung văn bản khi văn bản ghi rõ số hiệu (\"căn cứ…\", \"thay thế "
+                     "Quyết định số…\"); văn bản ghi không theo mẫu có thể bị sót. Mở văn bản gốc để kiểm tra.")
+        return Plan(direct="\n\n".join(parts), extra_doc_ids=list(sources))
+
     # ------------------------------------------------------------------ chạy kế hoạch sinh nội dung
     def run(self, plan: "Plan") -> Answer:
         """Sinh trọn câu trả lời (CLI, MCP)."""
@@ -344,6 +427,9 @@ class DocumentAssistant:
         task_q = self.task_query(search_query or question)
         if task_q is not None:
             return self.plan_tasks(task_q, filters)
+        rel_q = self.relation_query(search_query or question)
+        if rel_q is not None:
+            return self.plan_relations(rel_q, filters)
         res = self.engine.search(search_query or question, filters)
         notes = [f"Nhánh tìm kiếm '{b}' đang lỗi; kết quả chỉ từ nhánh còn lại." for b in res.degraded]
         if res.map_scope is not None and res.map_scope.doc_ids and not res.map_scope.too_broad:
