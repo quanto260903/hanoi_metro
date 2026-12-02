@@ -198,7 +198,10 @@ class SearchEngine:
 
     @staticmethod
     def _preferred(q: ParsedQuery, f: Filters) -> Optional[Filters]:
-        """Bộ lọc ưu tiên từ câu hỏi (chỉ thêm điều kiện người gọi chưa đặt); None khi câu không nêu gì."""
+        """Bộ lọc ưu tiên từ câu hỏi (chỉ thêm điều kiện người gọi chưa đặt); None khi câu không nêu gì.
+        Câu đã nêu số hiệu thì không cần: văn bản đúng số hiệu đã được đẩy lên đầu và không bị giới hạn số đoạn."""
+        if q.codes:
+            return None
         changes = {}
         if q.years and not (f.year_from or f.year_to):
             changes.update(year_from=min(q.years), year_to=max(q.years))
