@@ -88,12 +88,19 @@ class _Doc:
         whole = _whole(self.matcher, name)
         if whole:
             return [whole]
-        if allow_new and _agency(name) and len(name) <= 120:
+        if allow_new and _agency(name) and len(name) <= 120 and not self._denied(name):
             eid = auto_id("co_quan", name)
             if eid not in self._new:
                 self._new[eid] = Entity(eid, "co_quan", title_case_upper(name), aliases=[name])
             return [eid]
         return [eid for eid in self.matcher.ids(name) if eid.startswith(("don_vi:", "co_quan:"))]
+
+    def _denied(self, name: str) -> bool:
+        """Tên cán bộ đã duyệt loại (config/map/khong_phai_co_quan.txt): không gom lại thành cơ quan."""
+        if not self.cat.deny:
+            return False
+        from src.map.review import clean
+        return alias_key(clean(name)) in self.cat.deny or alias_key(name) in self.cat.deny
 
     def new_entity(self, loai: str, name: str) -> str:
         eid = auto_id(loai, name)

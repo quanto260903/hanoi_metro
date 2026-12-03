@@ -20,6 +20,11 @@ import sys
 from pathlib import Path
 
 
+def _map_dir(settings) -> Path:
+    map_dir = settings.retrieval.map_config_dir
+    return map_dir if map_dir.is_absolute() else settings.project_root / map_dir
+
+
 def _catalog(settings):
     from src.access.policy import load_policy
     from src.map.catalog import load_catalog
@@ -42,6 +47,12 @@ def main(argv=None) -> int:
     s = sub.add_parser("xuat")
     s.add_argument("--loai", default="co_quan")
     s.add_argument("--out", type=Path, default=None)
+    s = sub.add_parser("goi-y-gop", help="Gợi ý gộp tên cơ quan trùng / loại tên không phải cơ quan → Excel để duyệt")
+    s.add_argument("--out", type=Path, default=None)
+    s = sub.add_parser("ap-dung-gop", help="Áp các dòng đã điền Quyết định (gộp/loại) trong file rà soát")
+    s.add_argument("--file", type=Path, required=True)
+    s.add_argument("--nguoi", required=True, help="Email người duyệt")
+    s.add_argument("--thu", action="store_true", help="Chỉ đếm, không ghi")
     s = sub.add_parser("gop")
     s.add_argument("nguon")
     s.add_argument("dich")
@@ -90,6 +101,39 @@ def main(argv=None) -> int:
         from src.map.lookup import EntityMap
         found = EntityMap(store).lookup(args.ten)
         print(json.dumps(found, ensure_ascii=False, indent=2) if found else "Không có thực thể nào khớp tên này.")
+        return 0
+    if args.cmd == "goi-y-gop":
+        from src.map import review
+        ents = store.entities(loai=["co_quan"])
+        counts = {e: sum(store.entity_doc_counts(e).values()) for e in ents}
+        catalog_ids = [e.entity_id for e in _catalog(settings).entities if e.loai == "co_quan"]
+        rows = review.suggest([(e.entity_id, e.ten_chuan) for e in ents.values()], counts, catalog_ids)
+        out = args.out or settings.project_root / "data/map/ra_soat_co_quan.xlsx"
+        review.write_xlsx(out, rows)
+        print(f"Đã ghi {len(rows)} gợi ý ({sum(r.action == 'gop' for r in rows)} gộp, "
+              f"{sum(r.action == 'loai' for r in rows)} loại) vào {out}. Cán bộ điền cột Quyết định rồi chạy ap-dung-gop.")
+        return 0
+    if args.cmd == "ap-dung-gop":
+        from src.map import review
+        decisions = review.read_decisions(args.file)
+        live = store.entities([x[1] for x in decisions] + [x[2] for x in decisions if x[0] == "gop"])
+        done, skipped, denied = 0, [], []
+        for kind, src, other in decisions:
+            if src not in live or (kind == "gop" and other not in live):
+                skipped.append(src)
+                continue
+            if args.thu:
+                done += 1
+                continue
+            if kind == "gop":
+                store.merge_entities(src, other, args.nguoi)
+            else:
+                store.retire_entity(src, args.nguoi)
+                denied.append(live[src].ten_chuan)
+            done += 1
+        if denied:
+            review.add_deny(_map_dir(settings), denied)
+        print(f"{'Sẽ áp' if args.thu else 'Đã áp'} {done} dòng; bỏ qua {len(skipped)} dòng (thực thể đã gộp/loại trước đó hoặc mã sai).")
         return 0
     if args.cmd == "xuat":
         out = args.out or settings.project_root / f"data/map/thuc_the_{args.loai}.csv"

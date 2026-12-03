@@ -188,7 +188,9 @@ và phần file. `file_reply` chạy **trước** `build_plan`. Nếu nó trả 
   soạn thảo và MCP.
 - Ghi đồng thời vào `ten_cho_duyet.json` có thể mất một lượt đếm. Muốn sửa thì chuyển sổ sang bảng SQLite.
 - Từ viết tắt tiếng Anh in hoa không có trong kho vẫn bị hỏi lại, trừ khi được thêm vào `CLARIFY_IGNORE`.
-- Bản đồ còn vài thực thể trùng do tự gom (ví dụ quanh XN2). Gộp lại bằng `python -m src.map gop`.
+- Cơ quan tự gom còn tên trùng và chức danh/người bị bóc nhầm (03/12: 153 gợi ý gộp, 308 gợi ý loại). Rà soát:
+  `python -m src.map goi-y-gop` → cán bộ điền cột Quyết định → `ap-dung-gop` (src/map/review.py). Gộp lưu nguồn
+  "duyet"; tên đã loại vào `config/map/khong_phai_co_quan.txt` để lần dựng lại không gom lại.
 - File đính kèm:
   - chưa thử trên giao diện LibreChat thật: xem LibreChat có gửi lại file của tin nhắn cũ không (nếu không,
     file được lấy từ `UploadStore`);

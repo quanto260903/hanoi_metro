@@ -493,6 +493,8 @@ python -m src.map thong-ke             # số thực thể theo loại, số c�
 python -m src.map tim "Sở GTVT"        # tên → thực thể → số văn bản theo vai trò
 python -m src.map xuat --loai co_quan  # danh sách cơ quan gom tự động để người duyệt gộp trùng (data/map/)
 python -m src.map gop <ma_nguon> <ma_dich> --nguoi <email>
+python -m src.map goi-y-gop                  # gợi ý gộp tên trùng / loại chức danh → data/map/ra_soat_co_quan.xlsx
+python -m src.map ap-dung-gop --file <file đã duyệt> --nguoi <email> [--thu]   # áp các dòng có Quyết định gộp/loại
 python -m src.map them-ten <entity_id> "<cách viết>" --nguoi <email>
 ```
 

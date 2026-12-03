@@ -524,6 +524,17 @@ class SQLiteStore:
             c.execute("UPDATE entities SET con_hieu_luc = 0, cap_nhat = datetime('now') WHERE entity_id = ?", (src_id,))
             return c.total_changes - before
 
+    def retire_entity(self, entity_id: str, nguoi_duyet: str) -> int:
+        """Người duyệt loại một tên bị bóc nhầm thành thực thể: gỡ cách viết và liên kết văn bản, ngừng hiệu lực.
+        Một giao dịch. Trả số dòng đã ghi."""
+        with self._write_lock, self._conn() as c:
+            before = c.total_changes
+            c.execute("DELETE FROM entity_aliases WHERE entity_id = ?", (entity_id,))
+            c.execute("DELETE FROM doc_entities WHERE entity_id = ?", (entity_id,))
+            c.execute("UPDATE entities SET cha_id = NULL WHERE cha_id = ?", (entity_id,))
+            c.execute("UPDATE entities SET con_hieu_luc = 0, cap_nhat = datetime('now') WHERE entity_id = ?", (entity_id,))
+            return c.total_changes - before
+
     @staticmethod
     def _row_to_entity(r: sqlite3.Row) -> Entity:
         return Entity(r["entity_id"], r["loai"], r["ten_chuan"], r["ma"] or "", r["cha_id"] or "", bool(r["con_hieu_luc"]))

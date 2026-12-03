@@ -64,6 +64,7 @@ class Catalog:
     project_prefixes: Dict[str, List[str]] = field(default_factory=dict) # entity_id dự án → tiền tố mã tài liệu
     unit_line: Dict[str, str] = field(default_factory=dict)              # entity_id đơn vị → entity_id tuyến
     company_id: str = entity_id("co_quan", "DSHN")
+    deny: set = field(default_factory=set)                              # tên đã duyệt loại (khong_phai_co_quan.txt)
 
     def by_id(self) -> Dict[str, Entity]:
         return {e.entity_id: e for e in self.entities}
@@ -99,6 +100,8 @@ def load_catalog(map_dir: Path, departments: Dict[str, object]) -> Catalog:
                 cat.project_prefixes[eid] = [str(p).upper() for p in item.get("tien_to", []) or []]
     for unit, line in (raw.get("tuyen_cua_don_vi", {}) or {}).items():
         cat.unit_line[entity_id("don_vi", unit)] = entity_id("tuyen", line)
+    from src.map.review import load_deny
+    cat.deny = load_deny(map_dir)
     return cat
 
 
