@@ -68,6 +68,18 @@ def parse_relation_question(text: str) -> Optional[RelationQuery]:
     return RelationQuery(code, kinds, direction, status)
 
 
+_RX_PROPOSAL = re.compile(r"\b(du thao|gop y|gopy|y kien|to trinh|ttr|de nghi|de xuat|bang so sanh|tong hop y kien|sua lan|"
+                          r"tiep thu|giai trinh|thuyet minh|mau so|bieu mau)\b")
+
+
+def is_proposal(doc) -> bool:
+    """Văn bản chỉ ĐỀ XUẤT (dự thảo, tờ trình, góp ý, bảng so sánh…), không tự có hiệu lực thay thế / sửa đổi / bãi bỏ."""
+    if (doc.loai_vb or "").upper() in ("TTR",):
+        return True
+    text = re.sub(r"[_.\-()]+", " ", fold(" ".join(x for x in (doc.source_file, doc.title, doc.trich_yeu or "") if x)))
+    return bool(_RX_PROPOSAL.search(text))
+
+
 def relation_label(kind: str, direction: str) -> str:
     return KINDS.get(kind, ("", kind, kind))[1 if direction == "out" else 2]
 

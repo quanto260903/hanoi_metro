@@ -45,6 +45,21 @@ def test_incoming_and_outgoing_relations_without_llm(store):
     assert "20/QĐ-ĐSHN" not in out                                    # chiều đi ra không lẫn chiều đi vào
 
 
+def test_target_not_in_store_matches_by_number_only(store):
+    """Văn bản được hỏi không có trong kho: chỉ những văn bản ghi đúng số hiệu đó, không lẫn quan hệ đích-ngoài-kho khác."""
+    assistant, _ = _store(store)
+    put(store, ids(4), ["Quyết định này thay thế Quyết định số 21/2023/QĐ-UBND."], so_hieu="40/2026/QĐ-UBND", nam=2026)
+    put(store, ids(5), ["Thay thế Thông tư số 9/2020/TT-BXD."], so_hieu="5/2025/TT-BXD", nam=2025)
+    store.set_doc_relations(ids(4), [DocRelation("thay_the", "21/2023/QĐ-UBND", "", 1)], NGUON_LUAT)
+    store.set_doc_relations(ids(5), [DocRelation("thay_the", "9/2020/TT-BXD", "", 1)], NGUON_LUAT)
+    put(store, ids(6), ["Dự thảo quyết định thay thế Quyết định số 21/2023/QĐ-UBND."], source_file="QD21_du_thao_lan2.docx")
+    store.set_doc_relations(ids(6), [DocRelation("thay_the", "21/2023/QĐ-UBND", "", 1)], NGUON_LUAT)
+    text = assistant.plan_ask("Văn bản nào thay thế Quyết định 21/2023/QĐ-UBND?", Filters()).direct
+    assert "| bị thay thế bởi | 40/2026/QĐ-UBND" in text
+    assert "| được đề xuất thay thế trong (dự thảo / góp ý) | QD21_du_thao_lan2.docx" in text   # dự thảo ≠ đã thay thế
+    assert "5/2025/TT-BXD" not in text and "20/QĐ-ĐSHN" not in text and "30/QĐ-ĐSHN" not in text
+
+
 def test_relations_respect_access(store):
     assistant, _ = _store(store)
     f = Filters(access=AccessScope(doc_ids=frozenset({ids(1), ids(2)})))

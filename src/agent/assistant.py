@@ -51,6 +51,12 @@ class DocumentNotFound(LookupError):
     pass
 
 
+# quan hệ đi vào ghi trong dự thảo / tờ trình / góp ý: mới là đề xuất, chưa có hiệu lực
+_PROPOSAL_LABELS = {"bị thay thế bởi": "được đề xuất thay thế trong (dự thảo / góp ý)",
+                    "được sửa đổi, bổ sung bởi": "được đề xuất sửa đổi trong (dự thảo / góp ý)",
+                    "bị bãi bỏ bởi": "được đề xuất bãi bỏ trong (dự thảo / góp ý)"}
+
+
 def _fmt_date(iso: str) -> str:
     return "/".join(reversed(iso.split("-"))) if iso else ""
 
@@ -339,11 +345,14 @@ class DocumentAssistant:
                  f"{' (' + _fmt_date(head.ngay_ban_hanh) + ')' if head.ngay_ban_hanh else ''} {cite(head, 1)}"
                  if head else f"**Quan hệ của văn bản {q.code}** (văn bản này không có trong phần kho bạn được xem)")
         table, seen = ["| Quan hệ | Văn bản | Ngày | Nội dung |", "|---|---|---|---|"], set()
+        from src.agent.relations import is_proposal
         for label, so_hieu, doc_id, page, src in rows:
             doc = others.get(doc_id)
             incoming = not so_hieu
             if incoming and doc is None:
                 continue                                  # văn bản nguồn người hỏi không được xem: không lộ
+            if incoming and doc is not None and is_proposal(doc) and label in _PROPOSAL_LABELS:
+                label = _PROPOSAL_LABELS[label]           # dự thảo / tờ trình / góp ý chỉ ĐỀ XUẤT thay thế, chưa thay thế
             key = (label, doc_id or normalize_code(so_hieu))
             if key in seen:
                 continue

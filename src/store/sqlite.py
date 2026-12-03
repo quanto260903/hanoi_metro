@@ -440,8 +440,10 @@ class SQLiteStore:
     def relations_to(self, doc_id: str, so_hieu: str = "") -> List[DocRelation]:
         norm = normalize_code(so_hieu) if so_hieu else ""
         with self._conn() as c:
-            rows = c.execute("SELECT * FROM doc_relations WHERE (doc_id_dich = ? OR (? != '' AND so_hieu_dich_norm = ?)) "
-                             "AND doc_id != ? ORDER BY rowid", (doc_id, norm, norm, doc_id)).fetchall()
+            # doc_id rỗng (văn bản không có trong kho): chỉ khớp theo số hiệu. So "doc_id_dich = ''" sẽ khớp MỌI quan hệ
+            # có đích ngoài kho – lỗi đã gặp 03/12 (câu "văn bản nào thay thế QĐ 21/2023" ra hàng chục văn bản sai)
+            rows = c.execute("SELECT * FROM doc_relations WHERE ((? != '' AND doc_id_dich = ?) OR (? != '' AND so_hieu_dich_norm = ?)) "
+                             "AND doc_id != ? ORDER BY rowid", (doc_id, doc_id, norm, norm, doc_id)).fetchall()
         return [self._row_to_relation(r) for r in rows]
 
     def set_doc_tasks(self, doc_id: str, tasks: Sequence[DocTask], nguon: str) -> None:
