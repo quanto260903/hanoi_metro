@@ -69,7 +69,10 @@ class AbbreviationDictionary:
             for e in entries:
                 for full in e.expansions:
                     if f" {fold(full)} " in folded_query:
-                        result.append(Expansion(matched=full, alternatives=[e.abbr]))
+                        # dạng đầy đủ → viết tắt và các dạng đầy đủ khác CÙNG mục (đồng nghĩa: "biên bản ghi nhớ" ↔
+                        # "thỏa thuận hợp tác" của mục MOU); không lan sang mục khác của cùng viết tắt (nghĩa khác)
+                        siblings = [x for x in e.expansions if fold(x) != fold(full)]
+                        result.append(Expansion(matched=full, alternatives=[e.abbr, *siblings]))
                         break
         return result
 
