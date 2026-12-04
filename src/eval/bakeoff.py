@@ -77,6 +77,9 @@ def first_hit(evidence: Sequence[Evidence], answers: List[Dict]) -> Optional[int
 def run_bakeoff(engine: SearchEngine, questions: List[Question], configs: Dict[str, Optional[List[str]]] = CONFIGS) -> Dict[str, Dict[str, Score]]:
     results: Dict[str, Dict[str, Score]] = {}
     saved_map = engine.entity_map
+    # làm nóng: lượt đầu nạp mô hình nhúng (~5 s) – không để nó rơi vào số đo độ trễ của nhóm câu chạy trước
+    # (trước 04/12 nhóm 'ma_so' chạy đầu nên p95 vector lên 8.680 ms; thực tế ~100–400 ms)
+    engine.search(questions[0].question if questions else "khởi động", k=1)
     for name, branches in configs.items():
         per_type: Dict[str, Score] = {}
         # C1/C2 tắt bản đồ để đo đúng từng nhánh; cấu hình "-khong-ban-do" cũng tắt

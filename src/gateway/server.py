@@ -511,6 +511,17 @@ def file_features(blocklist, host: str, port: int) -> Optional[FileFeatures]:
                         cfg.review_max_sections, blocklist.is_blocked, scan)
 
 
+def warm_up(engine) -> None:
+    """Một lượt tìm khởi động: nạp mô hình nhúng (Ollama bge-m3, ~5 s lần đầu) và chỉ mục trước khi nhận câu hỏi,
+    để người hỏi đầu tiên không phải chờ. Lỗi ở đây không chặn khởi động (nhánh lỗi được báo khi tìm thật)."""
+    started = time.perf_counter()
+    try:
+        engine.search("khởi động hệ thống", Filters(), k=1)
+        logger.info(f"Đã nạp sẵn mô hình tìm kiếm ({(time.perf_counter() - started) * 1000:.0f} ms).")
+    except Exception as e:
+        logger.warning(f"Lượt tìm khởi động lỗi ({type(e).__name__}); câu hỏi đầu tiên có thể chậm.")
+
+
 def document_links(blocklist, host: str, port: int) -> Optional[DocumentLinks]:
     cfg = settings.agent
     roots = [Path(r) if Path(r).is_absolute() else settings.project_root / r for r in cfg.doc_roots.split(";") if r.strip()]
@@ -538,6 +549,7 @@ def main() -> None:
         logger.warning("ACCESS_CONTROL=off trong khi gateway mở ra mạng: mọi người dùng xem toàn bộ kho.")
     rt = build_runtime()
     assistant = rt.assistant  # nạp sẵn mô hình, kết nối Qdrant trước khi nhận yêu cầu
+    warm_up(rt.engine)
     if not rt.blocklist.configured and getattr(assistant.llm, "external", False):
         logger.error(f"Danh sách chặn tài liệu mật chưa cấu hình ({rt.blocklist.problem}): mọi câu hỏi cần gọi LLM "
                      "bên ngoài sẽ bị từ chối cho tới khi đặt BLOCKLIST_DIR đúng.")
