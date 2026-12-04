@@ -164,3 +164,13 @@ def test_document_with_the_number_is_added_when_search_branches_miss_it():
     from src.store.base import Filters
     found = engine.search("181/BC-TTĐHGT", Filters(doc_ids=[near.doc_id])).evidence
     assert target.doc_id not in [ev.doc.doc_id for ev in found], "văn bản chèn thêm vẫn phải qua bộ lọc (quyền)"
+
+
+def test_listing_needs_listing_words_tied_to_documents():
+    from src.retrieval.query import parse_query
+    from src.text.abbrev import AbbreviationDictionary
+    d = AbbreviationDictionary([])
+    assert parse_query("Danh sách công văn gửi Sở Xây dựng năm 2025", d).listing
+    assert parse_query("Cho tôi danh sách các quyết định về khen thưởng", d).listing
+    assert parse_query("Liệt kê các tờ trình năm 2026", d).listing
+    assert not parse_query("Văn bản yêu cầu đơn vị đứng đầu danh sách dự thầu xác nhận hợp đồng", d).listing

@@ -220,3 +220,9 @@ def test_listing_summary_and_drafting_also_ask_back_then_run_original_command(ma
         assert _chat_model(client, model, ("user", q)).startswith(f"{MARKER} `XNVH2A`")
     assert llm.calls == []
     assert _chat(client, ("user", "/tomtat 10/KH-ĐSHN")).startswith(f"{MARKER}") is False  # số hiệu không bị hỏi lại
+
+
+def test_serial_numbers_are_codes_not_abbreviations():
+    from src.map.clarify import looks_abbreviation
+    assert not looks_abbreviation("N3K93180") and not looks_abbreviation("SN2024001")
+    assert looks_abbreviation("XNVH2A") and looks_abbreviation("TTDHVK7") and looks_abbreviation("PKT")

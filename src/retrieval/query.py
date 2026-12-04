@@ -15,7 +15,9 @@ _LOAI_WORDS = {
     "quyet dinh": "QĐ", "cong van": "CV", "to trinh": "TTr", "thong bao": "TB", "bien ban": "BB",
     "ke hoach": "KH", "bao cao": "BC", "giay moi": "GM", "hop dong": "HĐ", "quy che": "QC",
 }
-_RX_LISTING = re.compile(r"\b(tat ca|liet ke|danh sach|toan bo|thong ke|bao nhieu (van ban|quyet dinh|cong van|to trinh|bien ban))\b")
+_DOC_KINDS = r"(van ban|quyet dinh|cong van|to trinh|bien ban|thong bao|ke hoach|bao cao|hop dong|tai lieu|ho so|giay moi)"
+# "danh sách" chỉ là câu liệt kê khi đi với loại văn bản: "đứng đầu danh sách dự thầu" là nội dung cần tìm
+_RX_LISTING = re.compile(rf"\b(tat ca|liet ke|danh sach (cac |nhung )?{_DOC_KINDS}|toan bo|thong ke|bao nhieu {_DOC_KINDS})\b")
 _RX_YEAR = re.compile(r"(?<![\d/.-])((?:19|20)\d{2})(?![\d/-])")
 _RX_HUONG = re.compile(r"\b(?:cong van|van ban|cv|vb|thu)\s+(di|den|noi bo)\b")
 _HUONG = {"di": "di", "den": "den", "noi bo": "noi_bo"}

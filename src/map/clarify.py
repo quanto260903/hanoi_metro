@@ -71,12 +71,13 @@ def _org_name(chunks: Sequence[str], pos: int) -> bool:
 
 
 def looks_abbreviation(token: str) -> bool:
-    """Chữ in hoa (≥ 2 chữ cái: XNVH, PKT) hoặc chữ lẫn số (xnvh2a); "T3", "2024" không tính."""
+    """Chữ in hoa (≥ 2 chữ cái: XNVH, PKT) hoặc chữ lẫn số (xnvh2a); "T3", "2024" không tính.
+    Từ 3 chữ số trở lên (serial N3K93180, mã thiết bị) là mã, không phải viết tắt: nhánh tìm mã xử lý, không hỏi nghĩa."""
     core = token.replace("&", "").replace("-", "")
     if not 2 <= len(core) <= 15:
         return False
     letters = [ch for ch in core if ch.isalpha()]
-    if len(letters) < 2:
+    if len(letters) < 2 or sum(ch.isdigit() for ch in core) >= 3:
         return False
     return all(ch.isupper() for ch in letters) or any(ch.isdigit() for ch in core)
 
