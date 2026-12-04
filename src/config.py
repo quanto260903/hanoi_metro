@@ -276,7 +276,7 @@ class RetrievalConfig(BaseModel):
         description="Tin nhắn dài hơn số từ này là nội dung dán vào (bảng, văn bản), không hỏi lại từ lạ trong đó (0 = luôn hỏi)"
     )
     term_review_path: Path = Field(
-        default_factory=lambda: Path(os.getenv("TERM_REVIEW_PATH", "data/map/ten_cho_duyet.json")),
+        default_factory=lambda: Path(os.getenv("TERM_REVIEW_PATH", "data/map/ten_cho_duyet.sqlite")),
         description="Sổ cách viết người dùng xác nhận khi được hỏi lại; chỉ dùng chung sau khi cán bộ duyệt (python -m src.map cho-duyet)"
     )
 

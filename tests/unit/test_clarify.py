@@ -169,3 +169,34 @@ def test_company_names_and_pasted_content_are_not_asked(clarifier):
 
 def test_short_question_with_unknown_abbreviation_is_still_asked(clarifier):
     assert clarifier.handle([("user", "ABE có văn bản nào năm 2024?")]).ask.startswith(f"{MARKER} `ABE`")
+
+
+def _confirm_many(path, n, who):
+    from src.map.clarify import Resolution, TermReview
+    r = TermReview(path)
+    for _ in range(n):
+        r.record(Resolution("XNVH2A", "thuc_the", "don_vi:XN2", "Xí nghiệp 2A"), who)
+
+
+def test_review_ledger_counts_concurrent_writers_and_migrates_json(tmp_path):
+    """Nhiều tiến trình cùng ghi (gateway + lệnh duyệt) không mất lượt đếm; sổ JSON cũ được chuyển sang SQLite."""
+    import json
+    import multiprocessing as mp
+    from src.map.clarify import TermReview
+    old = tmp_path / "ten_cho_duyet.json"
+    old.write_text(json.dumps({"muc": [{"ma": "abc12345", "tu": "PKT", "loai": "viet_tat", "dich": "phòng kỹ thuật",
+                                        "ten_dich": "phòng kỹ thuật", "trang_thai": "cho_duyet", "so_lan": 3,
+                                        "nguoi_xac_nhan": ["a@vidu.vn"], "tao_luc": "2026-12-01 08:00"}]},
+                              ensure_ascii=False), encoding="utf-8")
+    review = TermReview(old)
+    assert review.path.suffix == ".sqlite" and review.get("abc12345")["so_lan"] == 3
+    assert review.get("abc12345")["nguoi_xac_nhan"] == ["a@vidu.vn"]
+    procs = [mp.Process(target=_confirm_many, args=(str(review.path), 25, f"u{i}@vidu.vn")) for i in range(4)]
+    for p in procs:
+        p.start()
+    for p in procs:
+        p.join(60)
+    (item,) = [i for i in review.items() if i["tu"] == "XNVH2A"]
+    assert item["so_lan"] == 100 and len(item["nguoi_xac_nhan"]) == 4
+    assert review.decide(item["ma"], "da_duyet", "duyet@vidu.vn")["trang_thai"] == "da_duyet"
+    assert "XNVH2A" in {k.upper() for k in review.approved()}

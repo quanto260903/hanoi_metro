@@ -73,7 +73,7 @@ LibreChat → [1] gateway, quyền → [2] hỏi lại từ lạ? ──có─�
 - Lượt sau, bộ xử lý tìm lại marker trong lịch sử và hiểu câu trả lời của người dùng: một số thứ tự, tên thực thể,
   nghĩa viết tự do, hoặc "bỏ qua". Nó viết lại câu hỏi gốc thành `"{nghĩa} ({từ})"`, rồi đi tiếp sang Bước 3.
 - Nghĩa người dùng cung cấp chỉ áp dụng ngay cho cuộc trò chuyện đó. Nó được ghi vào sổ
-  `data/map/ten_cho_duyet.json` (không ghi câu hỏi) để cán bộ duyệt.
+  `data/map/ten_cho_duyet.sqlite` (bảng SQLite, giao dịch có khóa; không ghi câu hỏi) để cán bộ duyệt.
 - Sau khi duyệt:
   - một thực thể được ghi vào `entity_aliases` với nguồn `duyet`;
   - một nghĩa được ghi vào `data/dictionaries/synonym_dict.json` bằng `add_approved`. Hàm này giữ kiểu xuống dòng CRLF.
@@ -186,7 +186,6 @@ và phần file. `file_reply` chạy **trước** `build_plan`. Nếu nó trả 
 
 - Hỏi lại từ lạ mới áp dụng cho `hanoi-metro-hoi-dap` với store SQLite. Chưa áp dụng cho `/lietke`, tóm tắt,
   soạn thảo và MCP.
-- Ghi đồng thời vào `ten_cho_duyet.json` có thể mất một lượt đếm. Muốn sửa thì chuyển sổ sang bảng SQLite.
 - Viết tắt tiếng Anh in hoa không có trong phần kho người hỏi được xem vẫn bị hỏi lại, trừ ~80 từ phổ thông một nghĩa
   trong `CLARIFY_IGNORE_DEFAULT` (src/config.py). Viết tắt đường sắt nhiều nghĩa (PSD, ATS…) cố ý không bỏ qua.
 - Cơ quan tự gom còn tên trùng và chức danh/người bị bóc nhầm (03/12: 153 gợi ý gộp, 308 gợi ý loại). Rà soát:

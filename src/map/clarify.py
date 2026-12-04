@@ -15,10 +15,10 @@ có thể mất một lượt đếm xác nhận nhưng không hỏng file.
 
 import hashlib
 import json
-import os
 import re
-import threading
+import sqlite3
 import time
+from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
@@ -44,7 +44,6 @@ _ORG_BEFORE = {"cong ty", "tap doan", "ngan hang", "lien danh", "nha thau", "doi
 _ORG_AFTER = {"jsc", "co.", "co.,", "ltd", "ltd.", "corp", "corp.", "corporation", "group", "inc", "inc.", "company",
               "limited", "plc", "gmbh"}
 _MAX_CONFIRMERS = 50
-_LOCK = threading.Lock()
 
 
 def term_key(term: str) -> str:
@@ -98,68 +97,103 @@ class Clarified:
     notes: List[str] = field(default_factory=list)
 
 
+_REVIEW_SCHEMA = """
+CREATE TABLE IF NOT EXISTS ten_cho_duyet (
+    ma TEXT PRIMARY KEY, tu TEXT NOT NULL, loai TEXT, dich TEXT, ten_dich TEXT, trang_thai TEXT NOT NULL,
+    so_lan INTEGER NOT NULL DEFAULT 0, tao_luc TEXT, cap_nhat TEXT, nguoi_duyet TEXT, ngay_duyet TEXT, ghi_chu TEXT);
+CREATE TABLE IF NOT EXISTS ten_xac_nhan (ma TEXT NOT NULL, nguoi TEXT NOT NULL, PRIMARY KEY (ma, nguoi));
+"""
+_REVIEW_COLS = ("ma", "tu", "loai", "dich", "ten_dich", "trang_thai", "so_lan", "tao_luc", "cap_nhat", "nguoi_duyet",
+                "ngay_duyet", "ghi_chu")
+
+
 class TermReview:
-    """Sổ chờ duyệt (JSON): mỗi mục là một cặp (từ, nghĩa); nhiều người xác nhận cùng cặp thì tăng so_lan."""
+    """Sổ chờ duyệt (SQLite): mỗi mục là một cặp (từ, nghĩa); nhiều người xác nhận cùng cặp thì tăng so_lan.
+
+    Mỗi lần ghi là một giao dịch BEGIN IMMEDIATE: nhiều tiến trình (gateway, lệnh duyệt) ghi cùng lúc không mất lượt đếm
+    như khi còn là file JSON đọc–sửa–ghi đè. Đường dẫn .json (cấu hình cũ) → dùng file .sqlite cùng tên; lần đầu tự
+    chuyển các mục từ file JSON cũ sang (file JSON giữ nguyên làm bản lưu)."""
 
     def __init__(self, path: Path):
-        self.path = Path(path)
-        self._cache: Tuple[Optional[float], List[dict]] = (None, [])
+        path = Path(path)
+        self.path = path.with_suffix(".sqlite") if path.suffix.lower() == ".json" else path
+        self.legacy = self.path.with_suffix(".json")
+        self._ready = False
 
-    def _read(self) -> List[dict]:
-        try:
-            mtime = self.path.stat().st_mtime
-        except FileNotFoundError:
-            return []
-        if self._cache[0] != mtime:
-            raw = json.loads(self.path.read_text(encoding="utf-8"))
-            self._cache = (mtime, list(raw.get("muc", [])))
-        return [dict(item) for item in self._cache[1]]
-
-    def _save(self, items: List[dict]) -> None:
+    def _conn(self) -> sqlite3.Connection:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(self.path.suffix + ".tmp")
-        tmp.write_text(json.dumps({"muc": items}, ensure_ascii=False, indent=1), encoding="utf-8")
-        os.replace(tmp, self.path)
-        self._cache = (None, [])
+        c = sqlite3.connect(self.path, timeout=30, isolation_level=None)
+        c.row_factory = sqlite3.Row
+        if not self._ready:
+            c.execute("PRAGMA journal_mode=WAL")
+            c.executescript(_REVIEW_SCHEMA)
+            self._migrate(c)
+            self._ready = True
+        return c
+
+    def _migrate(self, c: sqlite3.Connection) -> None:
+        if not (self.legacy and self.legacy.exists()) or c.execute("SELECT COUNT(*) FROM ten_cho_duyet").fetchone()[0]:
+            return
+        items = json.loads(self.legacy.read_text(encoding="utf-8")).get("muc", [])
+        c.execute("BEGIN IMMEDIATE")
+        for i in items:
+            c.execute(f"INSERT OR IGNORE INTO ten_cho_duyet ({','.join(_REVIEW_COLS)}) VALUES ({','.join('?' * len(_REVIEW_COLS))})",
+                      [i.get(k, 0 if k == "so_lan" else None) for k in _REVIEW_COLS])
+            for who in i.get("nguoi_xac_nhan", []):
+                c.execute("INSERT OR IGNORE INTO ten_xac_nhan VALUES (?, ?)", (i["ma"], who))
+        c.execute("COMMIT")
+
+    @staticmethod
+    def _row(c: sqlite3.Connection, r: sqlite3.Row) -> dict:
+        item = {k: r[k] for k in _REVIEW_COLS if r[k] is not None}
+        item["nguoi_xac_nhan"] = [x[0] for x in c.execute("SELECT nguoi FROM ten_xac_nhan WHERE ma = ? ORDER BY rowid", (r["ma"],))]
+        return item
 
     def items(self, status: Optional[str] = None) -> List[dict]:
-        return [i for i in self._read() if status is None or i["trang_thai"] == status]
+        with closing(self._conn()) as c:
+            rows = c.execute("SELECT * FROM ten_cho_duyet" + (" WHERE trang_thai = ?" if status else "") + " ORDER BY rowid",
+                             (status,) if status else ()).fetchall()
+            return [self._row(c, r) for r in rows]
 
     def get(self, ma: str) -> Optional[dict]:
-        return next((i for i in self._read() if i["ma"] == ma), None)
+        with closing(self._conn()) as c:
+            r = c.execute("SELECT * FROM ten_cho_duyet WHERE ma = ?", (ma,)).fetchone()
+            return self._row(c, r) if r else None
 
     def record(self, res: Resolution, user: str) -> dict:
         ma = hashlib.md5(f"{term_key(res.term)}|{res.kind}|{alias_key(res.target)}".encode()).hexdigest()[:8]
         now = time.strftime("%Y-%m-%d %H:%M")
         who = (user or "").strip().lower() or "(không rõ)"
-        with _LOCK:
-            items = self._read()
-            item = next((i for i in items if i["ma"] == ma), None)
-            if item is None:
-                item = {"ma": ma, "tu": res.term, "loai": res.kind, "dich": res.target, "ten_dich": res.label,
-                        "trang_thai": CHO_DUYET, "so_lan": 0, "nguoi_xac_nhan": [], "tao_luc": now}
-                items.append(item)
-            item["so_lan"] += 1
-            if who not in item["nguoi_xac_nhan"] and len(item["nguoi_xac_nhan"]) < _MAX_CONFIRMERS:
-                item["nguoi_xac_nhan"].append(who)
-            item["cap_nhat"] = now
-            self._save(items)
-        return item
+        with closing(self._conn()) as c:
+            c.execute("BEGIN IMMEDIATE")
+            try:
+                c.execute("INSERT OR IGNORE INTO ten_cho_duyet (ma, tu, loai, dich, ten_dich, trang_thai, so_lan, tao_luc) "
+                          "VALUES (?, ?, ?, ?, ?, ?, 0, ?)", (ma, res.term, res.kind, res.target, res.label, CHO_DUYET, now))
+                c.execute("UPDATE ten_cho_duyet SET so_lan = so_lan + 1, cap_nhat = ? WHERE ma = ?", (now, ma))
+                if c.execute("SELECT COUNT(*) FROM ten_xac_nhan WHERE ma = ?", (ma,)).fetchone()[0] < _MAX_CONFIRMERS:
+                    c.execute("INSERT OR IGNORE INTO ten_xac_nhan VALUES (?, ?)", (ma, who))
+                c.execute("COMMIT")
+            except BaseException:
+                c.execute("ROLLBACK")
+                raise
+            return self._row(c, c.execute("SELECT * FROM ten_cho_duyet WHERE ma = ?", (ma,)).fetchone())
 
     def decide(self, ma: str, status: str, reviewer: str, kind: str = "", target: str = "", label: str = "",
                note: str = "") -> Optional[dict]:
-        with _LOCK:
-            items = self._read()
-            item = next((i for i in items if i["ma"] == ma), None)
-            if item is None:
+        with closing(self._conn()) as c:
+            c.execute("BEGIN IMMEDIATE")
+            if not c.execute("SELECT 1 FROM ten_cho_duyet WHERE ma = ?", (ma,)).fetchone():
+                c.execute("ROLLBACK")
                 return None
             if kind:
-                item.update(loai=kind, dich=target, ten_dich=label or target)
-            item.update(trang_thai=status, nguoi_duyet=reviewer, ngay_duyet=time.strftime("%Y-%m-%d %H:%M"))
+                c.execute("UPDATE ten_cho_duyet SET loai = ?, dich = ?, ten_dich = ? WHERE ma = ?",
+                          (kind, target, label or target, ma))
+            c.execute("UPDATE ten_cho_duyet SET trang_thai = ?, nguoi_duyet = ?, ngay_duyet = ? WHERE ma = ?",
+                      (status, reviewer, time.strftime("%Y-%m-%d %H:%M"), ma))
             if note:
-                item["ghi_chu"] = note[:200]
-            self._save(items)
-        return item
+                c.execute("UPDATE ten_cho_duyet SET ghi_chu = ? WHERE ma = ?", (note[:200], ma))
+            c.execute("COMMIT")
+            return self._row(c, c.execute("SELECT * FROM ten_cho_duyet WHERE ma = ?", (ma,)).fetchone())
 
     def approved(self) -> Dict[str, List[Resolution]]:
         out: Dict[str, List[Resolution]] = {}
