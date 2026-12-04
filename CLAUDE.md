@@ -108,7 +108,7 @@ Câu hỏi "văn bản … về giao việc" (không có chữ "nhiệm vụ") v
 - Khi có phạm vi bản đồ, mỗi lượt chạy **hai câu tìm** rồi xen kẽ kết quả (`_both`): cả câu, và phần chủ đề đã bỏ
   tên thực thể (`strip_phrases`). Chỉ dùng phần chủ đề thì mất tín hiệu "văn bản CỦA đơn vị" (đo: R@10 câu có tên
   đơn vị 77% → 70%); chỉ dùng cả câu thì tên đơn vị lấn át chủ đề ("hạ tầng truyền dẫn của XN2A" ra thông báo chung).
-- Hai nhánh tìm:
+- Hai nhánh tìm (nhánh từ khóa chỉ chạy khi câu có số hiệu/mã, `KEYWORD_BRANCH=codes`; đo 04/12: R@10 69→72–73%, p95 1,3 s → 0,3 s):
   - Nhánh vector: Qdrant, bge-m3 dense 1024 chiều kèm sparse.
   - Nhánh từ khóa (`KEYWORD_BACKEND=sqlite`): khớp mã chính xác, rồi FTS BM25 (tiêu đề hệ số 3),
     rồi số hiệu gần đúng (từ 0,8).

@@ -31,6 +31,8 @@ class SearchConfig:
     # trọng số từng nhánh khi gộp RRF ({} = bằng nhau). Nhánh từ khóa nhiễu với câu hỏi diễn đạt khác chữ:
     # đoạn trùng từ ở cả hai nhánh (hạng trung bình) vượt đoạn vector xếp hạng 1 nếu hai nhánh ngang nhau.
     weights: Dict[str, float] = field(default_factory=dict)
+    # "codes": nhánh từ khóa chỉ chạy khi câu có số hiệu/mã (mặc định từ 04/12); "always": luôn chạy song song
+    keyword_when: str = "codes"
     # số chỗ trong final_k luôn dành cho kết quả tìm trên toàn kho khi bản đồ đã thu hẹp phạm vi: văn bản đúng chủ đề
     # nhưng bản đồ chưa nối với thực thể (thiếu cạnh, văn bản gửi chung cả Công ty) vẫn có cơ hội lọt vào
     map_global_slots: int = 1
@@ -258,16 +260,24 @@ class SearchEngine:
                 branches: Optional[Sequence[str]]) -> Tuple[List[Evidence], List[str]]:
         """Một lượt tìm lai: chạy song song các nhánh, gộp RRF, đa dạng hóa, xếp lại; trả (top k, nhánh lỗi)."""
         active = [b for b in self.branches if not branches or b.name in branches]
-        futures = {b.name: self._pool.submit(b.search, q, f, self.cfg.branch_k) for b in active}
+        # nhánh từ khóa (FTS SQLite) chỉ chạy khi câu có số hiệu/mã: Qdrant đã tìm cả dense lẫn sparse (từ ngữ),
+        # FTS lặp lại phần từ ngữ, chậm nhất và kéo câu diễn đạt khác chữ xuống (đo 04/12: R@10 69% → 73%, p95 1,3 s →
+        # 0,27 s). Nhánh còn lại lỗi thì vẫn chạy nó để không mất kết quả.
+        held = [b for b in active if b.name == "keyword" and self.cfg.keyword_when == "codes" and not q.codes
+                and len(active) > 1]
+        run = [b for b in active if b not in held]
         results: Dict[str, Ranked] = {}
         degraded: List[str] = []
-        for name, fut in futures.items():
-            try:
-                results[name] = fut.result()
-            except Exception as e:
-                logger.warning(f"Nhánh '{name}' lỗi, dùng kết quả nhánh còn lại: {e}")
-                degraded.append(name)
-        if active and len(degraded) == len(active):
+        while run:
+            futures = {b.name: self._pool.submit(b.search, q, f, self.cfg.branch_k) for b in run}
+            for name, fut in futures.items():
+                try:
+                    results[name] = fut.result()
+                except Exception as e:
+                    logger.warning(f"Nhánh '{name}' lỗi, dùng kết quả nhánh còn lại: {e}")
+                    degraded.append(name)
+            run, held = (held, []) if not results else ([], [])
+        if active and len(degraded) == len(active) - len(held):
             raise RuntimeError(f"Tất cả nhánh tìm kiếm đều lỗi: {', '.join(degraded)}")
 
         fused = rrf_fuse(results, self.cfg.rrf_k, self.cfg.weights)

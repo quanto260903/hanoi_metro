@@ -79,6 +79,27 @@ def test_engine_degrades_when_vector_branch_fails(indexed_store):
     assert res.evidence[0].citation == "Biên bản thiết bị DC ở Duy Tân.pdf, trang 1–2"
 
 
+def test_keyword_branch_runs_only_for_questions_with_codes(indexed_store):
+    """Mặc định nhánh từ khóa chỉ chạy khi câu có số hiệu/mã (Qdrant đã có sparse); KEYWORD_BRANCH=always như cũ."""
+    calls = []
+
+    class Counting(StaticBranch):
+        def search(self, query, filters, k):
+            calls.append(query.text)
+            return indexed_store.search(query, filters, k)
+
+    vector = StaticBranch("vector", [(f"{BB_ID}:0000", 1)])
+    engine = SearchEngine(indexed_store, [vector, Counting("keyword")], ABBREV)
+    engine.search("biên bản kiểm đếm thiết bị Duy Tân")
+    assert calls == []
+    res = engine.search("485/TT-KHDA")
+    assert calls and res.evidence[0].doc.doc_id == CV_ID
+    calls.clear()
+    always = SearchEngine(indexed_store, [vector, Counting("keyword")], ABBREV, config=SearchConfig(keyword_when="always"))
+    always.search("biên bản kiểm đếm thiết bị Duy Tân")
+    assert calls
+
+
 def test_engine_raises_when_every_branch_fails(indexed_store):
     engine = SearchEngine(indexed_store, [StaticBranch("vector", error=ConnectionError("x"))], ABBREV)
     with pytest.raises(RuntimeError):

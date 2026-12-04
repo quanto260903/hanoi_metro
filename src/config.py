@@ -242,6 +242,11 @@ class RetrievalConfig(BaseModel):
         description="Trọng số nhánh khi gộp RRF, dạng 'keyword=0.5,vector=1' (trống = bằng nhau). Chọn theo src/eval/bakeoff"
     )
     branch_k: int = Field(default_factory=lambda: int(os.getenv("SEARCH_BRANCH_K", "50")))
+    keyword_when: str = Field(
+        default_factory=lambda: os.getenv("KEYWORD_BRANCH", "codes").lower(),
+        description="codes: nhánh từ khóa SQLite chỉ chạy khi câu có số hiệu/mã (Qdrant đã có sparse theo từ ngữ); "
+                    "always: luôn chạy song song với nhánh vector như trước 04/12"
+    )
     max_chunks_per_doc: int = Field(default_factory=lambda: int(os.getenv("SEARCH_MAX_CHUNKS_PER_DOC", "3")))
     final_k: int = Field(default_factory=lambda: int(os.getenv("SEARCH_FINAL_K", "8")))
     parent_expand: int = Field(default_factory=lambda: int(os.getenv("SEARCH_PARENT_EXPAND", "6")))
