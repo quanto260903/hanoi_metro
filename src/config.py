@@ -268,7 +268,7 @@ class RetrievalConfig(BaseModel):
         description="Số thực thể gần giống được gợi ý khi hỏi lại một viết tắt lạ"
     )
     clarify_ignore: str = Field(
-        default_factory=lambda: os.getenv("CLARIFY_IGNORE", "AI,PDF,OK,ID,CSV,URL,FAQ,LLM"),
+        default_factory=lambda: os.getenv("CLARIFY_IGNORE") or CLARIFY_IGNORE_DEFAULT,
         description="Viết tắt (cách nhau bởi dấu phẩy) không bao giờ hỏi lại"
     )
     clarify_max_words: int = Field(
@@ -279,6 +279,17 @@ class RetrievalConfig(BaseModel):
         default_factory=lambda: Path(os.getenv("TERM_REVIEW_PATH", "data/map/ten_cho_duyet.json")),
         description="Sổ cách viết người dùng xác nhận khi được hỏi lại; chỉ dùng chung sau khi cán bộ duyệt (python -m src.map cho-duyet)"
     )
+
+
+# Viết tắt tiếng Anh phổ thông, một nghĩa: không hỏi lại dù không có trong phần kho người hỏi được xem.
+# Không đưa viết tắt chuyên ngành đường sắt nhiều nghĩa (PSD, ATS, OCC…) vào đây: những từ đó phải hiểu theo kho/từ điển.
+CLARIFY_IGNORE_DEFAULT = ",".join([
+    "AI", "PDF", "OK", "ID", "CSV", "URL", "FAQ", "LLM", "VLM", "OCR", "IT", "ICT", "API", "SQL", "HTML", "HTTP", "DNS", "IP",
+    "LAN", "WAN", "VPN", "WIFI", "USB", "GPS", "IOT", "CPU", "GPU", "RAM", "SSD", "HDD", "LED", "LCD", "UPS", "HVAC", "CCTV",
+    "QR", "NFC", "EMV", "OTP", "SMS", "SIM", "CEO", "CFO", "HR", "QA", "QC", "KPI", "ISO", "ERP", "CRM", "SLA", "RFP", "RFQ",
+    "BOQ", "TOR", "NDA", "OEM", "PO", "VAT", "GDP", "CPI", "FDI", "ASEAN", "ESG", "GIS", "CAD", "BIM", "EPC", "BOT", "PPP",
+    "FIDIC", "ODA", "ADB", "AFD", "EIB", "JICA", "WB",
+])
 
 
 class AgentConfig(BaseModel):

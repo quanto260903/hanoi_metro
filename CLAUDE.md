@@ -187,7 +187,8 @@ và phần file. `file_reply` chạy **trước** `build_plan`. Nếu nó trả 
 - Hỏi lại từ lạ mới áp dụng cho `hanoi-metro-hoi-dap` với store SQLite. Chưa áp dụng cho `/lietke`, tóm tắt,
   soạn thảo và MCP.
 - Ghi đồng thời vào `ten_cho_duyet.json` có thể mất một lượt đếm. Muốn sửa thì chuyển sổ sang bảng SQLite.
-- Từ viết tắt tiếng Anh in hoa không có trong kho vẫn bị hỏi lại, trừ khi được thêm vào `CLARIFY_IGNORE`.
+- Viết tắt tiếng Anh in hoa không có trong phần kho người hỏi được xem vẫn bị hỏi lại, trừ ~80 từ phổ thông một nghĩa
+  trong `CLARIFY_IGNORE_DEFAULT` (src/config.py). Viết tắt đường sắt nhiều nghĩa (PSD, ATS…) cố ý không bỏ qua.
 - Cơ quan tự gom còn tên trùng và chức danh/người bị bóc nhầm (03/12: 153 gợi ý gộp, 308 gợi ý loại). Rà soát:
   `python -m src.map goi-y-gop` → cán bộ điền cột Quyết định → `ap-dung-gop` (src/map/review.py). Gộp lưu nguồn
   "duyet"; tên đã loại vào `config/map/khong_phai_co_quan.txt` để lần dựng lại không gom lại.

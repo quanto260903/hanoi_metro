@@ -221,3 +221,17 @@ def test_links_disabled_without_secret_keep_plain_citations(indexed_store):
 
 def test_first_page_parsing():
     assert first_page("3–5") == 3 and first_page("12") == 12 and first_page("") == 1
+
+
+def test_refuses_to_start_on_network_without_api_key(monkeypatch):
+    """Mở ra mạng (0.0.0.0) mà không có GATEWAY_API_KEY: từ chối khởi động, không dựng runtime."""
+    import sys
+    import pytest
+    from src.config import settings
+    from src.gateway import server
+    monkeypatch.setattr(settings.agent, "gateway_api_key", "")
+    monkeypatch.setattr(sys, "argv", ["server", "--host", "0.0.0.0", "--port", "8799"])
+    monkeypatch.setattr("src.runtime.build_runtime", lambda: (_ for _ in ()).throw(AssertionError("không được dựng runtime")))
+    with pytest.raises(SystemExit) as e:
+        server.main()
+    assert e.value.code == 2

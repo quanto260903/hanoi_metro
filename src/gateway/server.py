@@ -510,7 +510,15 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=settings.agent.gateway_port)
     args = parser.parse_args()
     if not settings.agent.gateway_api_key:
-        logger.warning("GATEWAY_API_KEY trống: dịch vụ không kiểm tra khóa. Đặt GATEWAY_API_KEY trong .env.")
+        if args.host not in ("127.0.0.1", "localhost", "::1"):
+            # mở ra mạng mà không có khóa = ai trong mạng cũng gọi được và tự khai email người khác qua header
+            logger.error(f"GATEWAY_API_KEY trống mà gateway mở ra mạng ({args.host}): từ chối khởi động. "
+                         "Đặt GATEWAY_API_KEY trong .env, hoặc chạy với GATEWAY_HOST=127.0.0.1 khi thử trên máy.")
+            raise SystemExit(2)
+        logger.warning("GATEWAY_API_KEY trống: dịch vụ không kiểm tra khóa (chỉ chấp nhận vì đang chạy trên máy). "
+                       "Đặt GATEWAY_API_KEY trong .env.")
+    if not settings.agent.access_control and args.host not in ("127.0.0.1", "localhost", "::1"):
+        logger.warning("ACCESS_CONTROL=off trong khi gateway mở ra mạng: mọi người dùng xem toàn bộ kho.")
     rt = build_runtime()
     assistant = rt.assistant  # nạp sẵn mô hình, kết nối Qdrant trước khi nhận yêu cầu
     if not rt.blocklist.configured and getattr(assistant.llm, "external", False):
