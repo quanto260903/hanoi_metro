@@ -6,6 +6,7 @@ kho văn bản nên hai nhánh luôn trả cùng một bản chunk. Truy vấn l
 cùng một bộ lọc quyền ở cả hai prefetch.
 """
 
+import functools
 import logging
 import uuid
 from typing import List, Optional, Sequence
@@ -48,6 +49,9 @@ class QdrantBranch:
         self.prefetch = prefetch
         self.batch_size = batch_size
         self._ready = False
+        # một câu hỏi tìm cùng một câu nhiều lượt (trong phạm vi bản đồ / toàn kho, ưu tiên năm-loại / không lọc):
+        # mã hóa một lần. Mã hóa là tất định nên dùng chung giữa các câu hỏi cũng đúng; giới hạn 256 câu gần nhất.
+        self._encode = functools.lru_cache(maxsize=256)(embedder.encode_query)
 
     def ensure_collection(self) -> None:
         if self._ready:
@@ -105,7 +109,7 @@ class QdrantBranch:
         text = query.text
         if query.expansions:
             text += " (" + "; ".join(alt for e in query.expansions for alt in e.alternatives) + ")"
-        dense, sparse = self.embedder.encode_query(text)
+        dense, sparse = self._encode(text)
         flt = self._filter(filters)
         res = self.client.query_points(
             collection_name=self.collection,
