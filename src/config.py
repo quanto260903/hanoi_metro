@@ -133,6 +133,12 @@ class EmbeddingConfig(BaseModel):
     timeout_seconds: int = Field(
         default_factory=lambda: int(os.getenv("EMBEDDING_TIMEOUT_SECONDS", "45"))
     )
+    engine: str = Field(
+        default_factory=lambda: os.getenv("EMBEDDING_ENGINE", "api").lower(),
+        description="api: dense qua EMBEDDING_BASE_URL + sparse BM25 (cách chỉ mục hiện tại được dựng); "
+                    "flag_embedding: bge-m3 trong tiến trình (sparse khác loại – phải dựng lại chỉ mục). "
+                    "Câu hỏi phải mã hóa giống chỉ mục, nên không tự đổi theo thư viện đang cài"
+    )
 
 
 class QdrantConfig(BaseModel):
@@ -240,8 +246,9 @@ class RetrievalConfig(BaseModel):
     final_k: int = Field(default_factory=lambda: int(os.getenv("SEARCH_FINAL_K", "8")))
     parent_expand: int = Field(default_factory=lambda: int(os.getenv("SEARCH_PARENT_EXPAND", "6")))
     rerank: str = Field(
-        default_factory=lambda: os.getenv("RERANK", "auto"),
-        description="'auto' (chỉ bật khi có bge-reranker-v2-m3 qua FlagEmbedding), 'on', 'off'"
+        default_factory=lambda: os.getenv("RERANK", "off"),
+        description="'off' (mặc định: trên CPU ~27 s/câu, đo 04/12), 'auto' (bật khi có bge-reranker-v2-m3 qua "
+                    "FlagEmbedding), 'on'"
     )
     entity_map: bool = Field(
         default_factory=lambda: os.getenv("ENTITY_MAP", "on").lower() not in ("off", "0", "false"),

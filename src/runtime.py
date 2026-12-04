@@ -42,7 +42,17 @@ class Runtime:
             path = self.settings.retrieval.qdrant_local_path
             path.mkdir(parents=True, exist_ok=True)
             logger.warning(f"Không kết nối được Qdrant server ({e}); dùng Qdrant nhúng tại {path} (một tiến trình).")
-            return QdrantClient(path=str(path))
+            client = QdrantClient(path=str(path))
+            name = self.settings.retrieval.chunks_collection
+            # bản nhúng thiếu dữ liệu thì nhánh vector im lặng trả gần như không gì – kết quả chỉ còn từ khóa mà không ai
+            # biết (04/12: hai phép đo chạy nhầm trên bản nhúng 2 điểm khi Docker tắt). Báo lỗi rõ thay vì chạy tiếp.
+            points = client.count(name).count if client.collection_exists(name) else 0
+            chunks = self.store.stats().get("chunks", 0) if hasattr(self.store, "stats") else 0
+            if points == 0 or points < chunks // 2:
+                client.close()
+                raise RuntimeError(f"Không kết nối được Qdrant server ({self.settings.qdrant.url}); Qdrant nhúng tại {path} "
+                                   f"chỉ có {points} điểm (kho có {chunks} đoạn). Hãy bật Qdrant (Docker: hanoi_metro_qdrant).")
+            return client
 
     @cached_property
     def vector(self):

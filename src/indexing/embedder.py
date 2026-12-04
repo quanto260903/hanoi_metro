@@ -89,8 +89,9 @@ class HybridEmbedder:
     - Hoạt động nhẹ nhàng, tối ưu bộ nhớ RAM/VRAM để chạy ổn định trên máy cá nhân.
     """
 
-    def __init__(self, engine: str = "auto", strict: bool = False):
-        self.engine = engine.lower()
+    def __init__(self, engine: Optional[str] = None, strict: bool = False):
+        # mặc định theo EMBEDDING_ENGINE (api): câu hỏi phải mã hóa giống chỉ mục, không tự đổi khi có FlagEmbedding
+        self.engine = (engine or settings.embedding.engine).lower()
         # strict=True: lỗi API embedding thì ném lỗi thay vì lặng lẽ nạp vector băm vào chỉ mục
         self.strict = strict
         self.dimension = settings.embedding.dimension
