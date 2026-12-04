@@ -278,7 +278,9 @@ class DocumentAssistant:
     def plan_tasks(self, q, filters: Optional[Filters] = None, limit: int = 60) -> "Plan":
         """Liệt kê nhiệm vụ từ bảng doc_tasks theo phòng + thời gian (có lọc quyền), không gọi LLM."""
         from src.agent.tasks import format_tasks
-        tasks, total = self.store.tasks_query(filters or Filters(), [code for code, _ in q.units], q.period, limit=limit)
+        han_from, han_to = q.due_range
+        tasks, total = self.store.tasks_query(filters or Filters(), [code for code, _ in q.units], q.period, limit=limit,
+                                              han_from=han_from, han_to=han_to)
         docs = self.store.get_documents(list(dict.fromkeys(t.doc_id for t in tasks)))
         sources: Dict[str, Source] = {}
 
@@ -292,6 +294,9 @@ class DocumentAssistant:
 
         text = format_tasks(q, [t for t in tasks if t.doc_id in docs], total, docs, cite)
         notes = ["Đơn vị được giao do AI trích từ nội dung văn bản, chưa được cán bộ duyệt; mở văn bản gốc để kiểm tra."]
+        if q.due or any(t.han for t in tasks):
+            notes.append("Tình trạng hạn tính theo ngày hạn ghi trong văn bản so với hôm nay; hệ thống không biết việc đã "
+                         "hoàn thành hay chưa (thông tin đó nằm ở sổ văn thư / phần mềm quản lý văn bản).")
         if q.year_assumed:
             notes.append(f"Câu hỏi không nêu năm nên hiểu là tháng {q.month}/{q.year}; ghi rõ năm nếu cần năm khác.")
         if not q.units:

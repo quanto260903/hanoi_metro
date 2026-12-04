@@ -462,8 +462,8 @@ class SQLiteStore:
                                        r["loai_han"] or "", r["trang"], r["nguon"], r["doc_id"]))
         return out
 
-    def tasks_query(self, filters: Filters, phong: Sequence[str] = (), month: str = "", limit: int = 100
-                    ) -> Tuple[List[DocTask], int]:
+    def tasks_query(self, filters: Filters, phong: Sequence[str] = (), month: str = "", limit: int = 100,
+                    han_from: str = "", han_to: str = "") -> Tuple[List[DocTask], int]:
         """Nhiệm vụ theo phòng (mã) và tháng ("2026-10": văn bản ban hành trong tháng HOẶC hạn rơi vào tháng).
         Luôn qua bộ lọc văn bản (quyền xem, mức mật…) như tìm kiếm. → (nhiệm vụ, tổng số khớp)."""
         where, args = self._filter_sql(filters, alias="d.")
@@ -474,11 +474,15 @@ class SQLiteStore:
         if month:
             where.append("(coalesce(d.ngay_ban_hanh, '') LIKE ? OR coalesce(t.han, '') LIKE ?)")
             args.extend([f"{month}%", f"{month}%"])
+        if han_from or han_to:              # "việc quá hạn / sắp đến hạn": chỉ nhiệm vụ có ngày hạn cụ thể
+            where.append("length(coalesce(t.han, '')) = 10 AND t.han BETWEEN ? AND ?")
+            args.extend([han_from or "0000-01-01", han_to or "9999-12-31"])
         clause = (" WHERE " + " AND ".join(where)) if where else ""
         base = f"FROM doc_tasks t JOIN documents d ON d.doc_id = t.doc_id{clause}"
         with self._conn() as c:
             total = c.execute(f"SELECT COUNT(*) {base}", args).fetchone()[0]
-            rows = c.execute(f"SELECT t.* {base} ORDER BY (coalesce(t.han, '') = ''), t.han, d.ngay_ban_hanh, t.doc_id, "
+            order = "t.han DESC" if (han_from or "").startswith("0000") else "t.han"   # quá hạn: việc vừa quá hạn trước
+            rows = c.execute(f"SELECT t.* {base} ORDER BY (coalesce(t.han, '') = ''), {order}, d.ngay_ban_hanh, t.doc_id, "
                              "t.rowid LIMIT ?", [*args, limit]).fetchall()
         return [DocTask(r["phong"] or "", r["nguoi"] or "", r["noi_dung"] or "", r["han"] or "", r["loai_han"] or "",
                         r["trang"], r["nguon"], r["doc_id"]) for r in rows], total

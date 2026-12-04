@@ -76,3 +76,19 @@ def test_assistant_answers_task_question_without_llm(store, catalog):  # noqa: F
     assert set(plan.extra_doc_ids) == {ids(1), ids(2), ids(4)}
     normal = assistant.plan_ask("Kiểm tra thiết bị của XN2", Filters())       # không phải câu hỏi nhiệm vụ: tìm như thường
     assert normal.system or "Không tìm thấy" in normal.direct
+
+
+def test_due_status_and_overdue_questions(store):
+    from src.agent.tasks import due_status
+    t = lambda han, loai="ngay": DocTask("KHDA", "", "x", han, loai)          # noqa: E731
+    assert due_status(t("2026-11-30"), TODAY) == "**quá hạn 2 ngày**"
+    assert due_status(t("2026-12-02"), TODAY) == "**hạn hôm nay**"
+    assert due_status(t("2026-12-09"), TODAY) == "còn 7 ngày"
+    assert due_status(t("", "dinh_ky"), TODAY) == "định kỳ" and due_status(t(""), TODAY) == "—"
+    q = parse_task_question("Phòng kế hoạch dự án có việc nào quá hạn không", _units, TODAY)
+    assert q.due == "qua_han" and q.period == "" and q.due_range == ("0000-01-01", "2026-12-01")
+    q = parse_task_question("Việc được giao cho XN2A sắp đến hạn", _units, TODAY)
+    assert q.due == "sap_den_han" and q.due_range == ("2026-12-02", "2026-12-09")
+    st = _tasks_store(store)
+    over, n = st.tasks_query(Filters(), ["KHDA"], "", han_from="0000-01-01", han_to="2026-10-08")
+    assert n == 1 and over[0].han == "2026-10-08"                      # nhiệm vụ không có ngày hạn không bị tính

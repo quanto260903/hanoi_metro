@@ -8,13 +8,16 @@ không gọi LLM. Phòng được giao hiện do AI trích, chưa người duy�
 
 import re
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from typing import List, Optional, Sequence, Tuple
 
 from src.text.normalize import fold
 
 _RX_TASK = re.compile(r"\b(nhiem vu|cong viec|viec|dau viec)\b")
-_RX_ASSIGN = re.compile(r"\b(giao|phan cong|chu tri|phu trach|phai lam|can lam|den han|qua han|thoi han)\b")
+_RX_ASSIGN = re.compile(r"\b(giao|phan cong|chu tri|phu trach|phai lam|can lam|den han|qua han|het han|thoi han)\b")
+_RX_OVERDUE = re.compile(r"\b(qua han|tre han|cham han|da het han)\b")
+_RX_SOON = re.compile(r"\b(sap den han|sap het han|sap toi han|gan den han)\b")
+SOON_DAYS = 7
 _RX_MONTH = re.compile(r"\bthang\s*(\d{1,2})(?:\s*(?:nam|/|-)\s*(\d{4}))?\b")
 _RX_MONTH_REL = re.compile(r"\bthang\s+(nay|truoc|vua roi)\b")
 _RX_YEAR = re.compile(r"\bnam\s*(\d{4})\b")
@@ -27,6 +30,17 @@ class TaskQuery:
     year: Optional[int] = None
     month: Optional[int] = None
     year_assumed: bool = False                                       # tháng không kèm năm → tự chọn năm
+    due: str = ""                                                    # "" | qua_han | sap_den_han (tiêu chí 65–66)
+    today: date = field(default_factory=date.today)
+
+    @property
+    def due_range(self) -> Tuple[str, str]:
+        """Khoảng hạn ISO (từ, đến) cho câu "quá hạn" / "sắp đến hạn"; ("", "") nếu không hỏi theo hạn."""
+        if self.due == "qua_han":
+            return "0000-01-01", (self.today - timedelta(days=1)).isoformat()
+        if self.due == "sap_den_han":
+            return self.today.isoformat(), (self.today + timedelta(days=SOON_DAYS)).isoformat()
+        return "", ""
 
     @property
     def period(self) -> str:
@@ -37,6 +51,10 @@ class TaskQuery:
 
     def describe(self) -> str:
         who = ", ".join(name for _, name in self.units) or "các đơn vị"
+        if self.due == "qua_han":
+            return f"{who} – việc đã quá hạn (tính đến {self.today:%d/%m/%Y})"
+        if self.due == "sap_den_han":
+            return f"{who} – việc đến hạn trong {SOON_DAYS} ngày tới (từ {self.today:%d/%m/%Y})"
         when = (f"tháng {self.month}/{self.year}" if self.month else f"năm {self.year}") if self.year else "mọi thời gian"
         return f"{who} – {when}"
 
@@ -50,7 +68,10 @@ def parse_task_question(text: str, resolve_units, today: Optional[date] = None) 
     if _RX_DOC_ASK.search(f) and not re.search(r"\bnhiem vu\b", f):
         return None          # "văn bản của phòng X về giao việc…" hỏi văn bản, không hỏi danh sách nhiệm vụ
     today = today or date.today()
-    q = TaskQuery(units=list(dict.fromkeys(resolve_units(text))))
+    q = TaskQuery(units=list(dict.fromkeys(resolve_units(text))), today=today)
+    q.due = "qua_han" if _RX_OVERDUE.search(f) else ("sap_den_han" if _RX_SOON.search(f) else "")
+    if q.due and not _RX_MONTH.search(f) and not _RX_YEAR.search(f):
+        return q                       # "việc nào quá hạn": tính theo hạn so với hôm nay, không giới hạn tháng
     m = _RX_MONTH.search(f)
     rel = _RX_MONTH_REL.search(f)
     if m and 1 <= int(m.group(1)) <= 12:
@@ -81,6 +102,22 @@ def unit_resolver(entity_map) -> callable:
     return resolve
 
 
+def due_status(task, today: date) -> str:
+    """Tình trạng hạn so với hôm nay (tiêu chí 65–66). Chỉ tính được khi hạn là một ngày cụ thể."""
+    if task.loai_han == "dinh_ky":
+        return "định kỳ"
+    try:
+        han = date.fromisoformat(task.han)
+    except (TypeError, ValueError):
+        return "—"
+    days = (han - today).days
+    if days < 0:
+        return f"**quá hạn {-days} ngày**"
+    if days == 0:
+        return "**hạn hôm nay**"
+    return f"còn {days} ngày"
+
+
 def format_tasks(q: TaskQuery, tasks: Sequence, total: int, docs: dict, cite) -> str:
     """Bảng nhiệm vụ + khối nguồn. cite(doc) → (số thứ tự nguồn)."""
     title = f"**Nhiệm vụ được giao: {q.describe()}**"
@@ -88,13 +125,14 @@ def format_tasks(q: TaskQuery, tasks: Sequence, total: int, docs: dict, cite) ->
         title += " (văn bản ban hành trong tháng hoặc có hạn trong tháng)"
     if not tasks:
         return title + "\n\nKhông tìm thấy nhiệm vụ nào khớp điều kiện trong các văn bản bạn được xem."
-    rows = ["| STT | Nhiệm vụ | Đơn vị | Hạn | Văn bản |", "|---|---|---|---|---|"]
+    rows = ["| STT | Nhiệm vụ | Đơn vị | Hạn | Tình trạng | Văn bản |", "|---|---|---|---|---|---|"]
     for i, t in enumerate(tasks, start=1):
         d = docs.get(t.doc_id)
         name = (d.so_hieu or d.source_file) if d else t.doc_id
         han = "/".join(reversed(t.han.split("-"))) if t.han else ("định kỳ" if t.loai_han == "dinh_ky" else "—")
         ngay = "/".join(reversed(d.ngay_ban_hanh.split("-"))) if d and d.ngay_ban_hanh else ""
         rows.append(f"| {i} | {' '.join(t.noi_dung.split()).replace('|', '/')} | {t.phong or '—'} | {han} | "
-                    f"{name.replace('|', '/')}{' (' + ngay + ')' if ngay else ''} [{cite(t.doc_id, t.trang)}] |")
+                    f"{due_status(t, q.today)} | {name.replace('|', '/')}{' (' + ngay + ')' if ngay else ''} "
+                    f"[{cite(t.doc_id, t.trang)}] |")
     more = f"\n\n*Hiển thị {len(tasks)}/{total} nhiệm vụ.*" if total > len(tasks) else f"\n\n*Tổng cộng {total} nhiệm vụ.*"
     return title + "\n\n" + "\n".join(rows) + more
