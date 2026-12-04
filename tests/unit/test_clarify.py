@@ -200,3 +200,23 @@ def test_review_ledger_counts_concurrent_writers_and_migrates_json(tmp_path):
     assert item["so_lan"] == 100 and len(item["nguoi_xac_nhan"]) == 4
     assert review.decide(item["ma"], "da_duyet", "duyet@vidu.vn")["trang_thai"] == "da_duyet"
     assert "XNVH2A" in {k.upper() for k in review.approved()}
+
+
+def _chat_model(client, model, *messages):
+    body = {"model": model, "messages": [{"role": r, "content": c} for r, c in messages]}
+    resp = client.post("/v1/chat/completions", json=body,
+                       headers={"Authorization": f"Bearer {KEY}", "x-user-email": "a@hanoimetro.vn"})
+    return resp.json()["choices"][0]["message"]["content"]
+
+
+def test_listing_summary_and_drafting_also_ask_back_then_run_original_command(mapped, clarifier, review):
+    client, llm = _client(mapped, clarifier)
+    ask = _chat(client, ("user", "/lietke văn bản gửi XNVH2A"))
+    assert ask.startswith(f"{MARKER} `XNVH2A`") and llm.calls == []
+    listing = _chat(client, ("user", "/lietke văn bản gửi XNVH2A"), ("assistant", ask), ("user", "1"))
+    assert "10/KH-ĐSHN" in listing and llm.calls == []                # chạy lại đúng lệnh /lietke với nghĩa đã chọn
+    for model, q in (("hanoi-metro-tom-tat", "kế hoạch bảo dưỡng của XNVH2A"),
+                     ("hanoi-metro-soan-thao", "báo cáo công tác bảo dưỡng của XNVH2A")):
+        assert _chat_model(client, model, ("user", q)).startswith(f"{MARKER} `XNVH2A`")
+    assert llm.calls == []
+    assert _chat(client, ("user", "/tomtat 10/KH-ĐSHN")).startswith(f"{MARKER}") is False  # số hiệu không bị hỏi lại

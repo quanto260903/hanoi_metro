@@ -54,11 +54,31 @@ MCP_LOCKED = ("Công cụ tra cứu tài liệu qua MCP đang khóa vì hệ th�
               "(MCP chưa nhận diện người dùng). Hãy dùng trợ lý \"Hỏi đáp tài liệu Hanoi Metro\" trong LibreChat.")
 
 
-async def _guard(fn: Callable[[], str]) -> str:
+def clarify_request(*texts: str) -> str:
+    """Viết tắt lạ trong đầu vào công cụ → lời yêu cầu agent hỏi lại người dùng (MCP không giữ hội thoại, không đoán
+    nghĩa); "" nếu không có từ lạ hoặc bộ hỏi lại đang tắt."""
+    if not any(t and t.strip() for t in texts):
+        return ""
+    clarifier = runtime.clarifier
+    if clarifier is None:
+        return ""
+    for text in texts:
+        term = clarifier.unknown(text or "") if text else None
+        if term:
+            hints = [e.ten_chuan for e in clarifier.entity_map.suggest(term)] if clarifier.entity_map else []
+            near = f" Có thể là: {'; '.join(hints)}." if hints else ""
+            return (f"**Cần làm rõ:** `{term}` không có trong danh mục tên gọi, từ điển viết tắt hay kho tài liệu.{near} "
+                    f"Hãy hỏi người dùng `{term}` nghĩa là gì, rồi gọi lại công cụ với tên/nghĩa đầy đủ thay cho `{term}`. "
+                    "Không tự đoán nghĩa.")
+    return ""
+
+
+async def _guard(fn: Callable[[], str], *texts: str) -> str:
     if settings.agent.access_control:      # chặn khi chưa kiểm soát được: không biết ai gọi thì không trả tài liệu
         return MCP_LOCKED
     try:
-        return await _run(fn)
+        ask = await _run(lambda: clarify_request(*texts))
+        return ask or await _run(fn)
     except Exception as e:
         return user_message(e)
 
@@ -79,13 +99,13 @@ async def search_documents(query: str, loai_vb: Optional[List[str]] = None, year
         ]
         warn = "".join(f"> Nhánh '{b}' đang lỗi; kết quả chưa đầy đủ.\n" for b in res.degraded)
         return warn + "\n\n---\n\n".join(parts)
-    return await _guard(work)
+    return await _guard(work, query)
 
 
 @server.tool(description="Hỏi đáp trên kho tài liệu nội bộ; trả lời bằng LLM đã cấu hình (hiện qua API, có kiểm tra danh sách chặn tài liệu mật), có trích dẫn [n] và danh sách nguồn (file, trang).")
 async def ask_documents(question: str, loai_vb: Optional[List[str]] = None, year_from: Optional[int] = None,
                         year_to: Optional[int] = None) -> str:
-    return await _guard(lambda: _render(runtime.assistant.ask(question, _filters(loai_vb, year_from, year_to))))
+    return await _guard(lambda: _render(runtime.assistant.ask(question, _filters(loai_vb, year_from, year_to))), question)
 
 
 @server.tool(description=(
@@ -93,7 +113,7 @@ async def ask_documents(question: str, loai_vb: Optional[List[str]] = None, year
     "`style`: ngan | gach_dau_dong | chi_tiet. `focus`: trọng tâm cần tóm tắt (tùy chọn)."
 ))
 async def summarize_document(document: str, style: Literal["ngan", "gach_dau_dong", "chi_tiet"] = "chi_tiet", focus: str = "") -> str:
-    return await _guard(lambda: _render(runtime.assistant.summarize(document, style, focus)))
+    return await _guard(lambda: _render(runtime.assistant.summarize(document, style, focus)), document, focus)
 
 
 @server.tool(description=(
@@ -102,7 +122,8 @@ async def summarize_document(document: str, style: Literal["ngan", "gach_dau_don
 ))
 async def draft_report(topic: str, report_type: Literal["bao_cao", "to_trinh", "cong_van", "tong_hop"] = "bao_cao",
                        documents: Optional[List[str]] = None, recipient: str = "", unit: str = "", instructions: str = "") -> str:
-    return await _guard(lambda: _render(runtime.assistant.draft_report(topic, report_type, documents, recipient, unit, instructions)))
+    return await _guard(lambda: _render(runtime.assistant.draft_report(topic, report_type, documents, recipient, unit, instructions)),
+                        topic, instructions)
 
 
 @server.tool(description=(
@@ -115,7 +136,7 @@ async def list_documents(keyword: str = "", loai_vb: Optional[List[str]] = None,
         f = _filters(loai_vb, year_from, year_to)
         docs, total = runtime.store.list_documents(f, keyword=keyword, limit=max(1, min(limit, 500)))
         return format_listing(docs, total)
-    return await _guard(work)
+    return await _guard(work, keyword)
 
 
 @server.tool(description="Đọc nguyên văn một văn bản (metadata + nội dung theo trang). `document`: số hiệu, doc_id hoặc mô tả.")

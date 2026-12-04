@@ -184,8 +184,8 @@ và phần file. `file_reply` chạy **trước** `build_plan`. Nếu nó trả 
 
 ## Giới hạn đã biết
 
-- Hỏi lại từ lạ mới áp dụng cho `hanoi-metro-hoi-dap` với store SQLite. Chưa áp dụng cho `/lietke`, tóm tắt,
-  soạn thảo và MCP.
+- Hỏi lại từ lạ áp dụng cho mọi chức năng của gateway (hỏi đáp, `/lietke`, tóm tắt, soạn thảo: chạy trước khi tách
+  lệnh) và cho MCP (trả "Cần làm rõ" để agent hỏi người dùng; MCP vẫn khóa khi bật phân quyền). Chỉ với store SQLite.
 - Viết tắt tiếng Anh in hoa không có trong phần kho người hỏi được xem vẫn bị hỏi lại, trừ ~80 từ phổ thông một nghĩa
   trong `CLARIFY_IGNORE_DEFAULT` (src/config.py). Viết tắt đường sắt nhiều nghĩa (PSD, ATS…) cố ý không bỏ qua.
 - Cơ quan tự gom còn tên trùng và chức danh/người bị bóc nhầm (03/12: 153 gợi ý gộp, 308 gợi ý loại). Rà soát:

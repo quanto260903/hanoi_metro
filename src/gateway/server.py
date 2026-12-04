@@ -129,9 +129,25 @@ FEATURE_NAMES = {"hoi_dap": "Hỏi đáp", "tom_tat": "Tóm tắt văn bản", "
 def build_plan(assistant: DocumentAssistant, model: str, turns: List[Turn], filters: Optional[Filters] = None,
                features: Optional[FrozenSet[str]] = None, clarifier: Optional[Clarifier] = None, user: str = "") -> Plan:
     """features=None: không giới hạn chức năng (tắt phân quyền); filters mang phạm vi xem của người dùng.
-    clarifier: hỏi lại viết tắt lạ trước khi hỏi đáp (src.map.clarify); None = tìm ngay như trước."""
-    text = turns[-1].text
+    clarifier: hỏi lại viết tắt lạ trước MỌI chức năng (hỏi đáp, /lietke, tóm tắt, soạn thảo); None = làm ngay như trước.
+    Hỏi lại chạy trước khi tách lệnh: sau khi người dùng trả lời, câu gốc (kể cả "/tomtat …") được dựng lại với nghĩa đã chọn
+    làm lượt cuối, rồi mới tách lệnh như bình thường. Lệnh bắt đầu bằng "/" không bị coi là viết tắt."""
     feature = FEATURE_OF_MODEL.get(model, "hoi_dap")
+    if features is not None and feature not in features:
+        return Plan(direct=_denied(feature))
+    notes: List[str] = []
+    if clarifier is not None:
+        clarified = clarifier.handle([(t.role, t.text) for t in turns], user=user, filters=filters)
+        if clarified.ask:                   # câu hỏi lại phải đứng đầu tin nhắn: lượt sau nhận ra nó qua MARKER
+            return Plan(direct=_with_notes(clarified.ask, clarified.notes))
+        turns = [Turn(r, x) for r, x in clarified.turns]
+        notes = clarified.notes
+    return _attach_notes(_dispatch(assistant, model, feature, turns, filters, features), notes)
+
+
+def _dispatch(assistant: DocumentAssistant, model: str, feature: str, turns: List[Turn], filters: Optional[Filters],
+              features: Optional[FrozenSet[str]]) -> Plan:
+    text = turns[-1].text
     command = re.match(r"^/(\w+)\s*(.*)$", text, re.S)
     if command:
         name, rest = command.group(1).lower(), command.group(2).strip()
@@ -142,6 +158,9 @@ def build_plan(assistant: DocumentAssistant, model: str, turns: List[Turn], filt
         elif name in ("lietke", "lk"):
             if features is not None and "liet_ke" not in features:
                 return Plan(direct=_denied("liet_ke"))
+            # bỏ viết tắt trong ngoặc do bước hỏi lại thêm ("Xí nghiệp 2A (XNVH2A)"): liệt kê lọc theo MỌI từ khóa,
+            # mà văn bản không chứa đúng chữ viết tắt người dùng đã gõ
+            rest = re.sub(r"\s*\((?=[^()\s]*[A-ZĐ0-9])[^()\s]{2,15}\)", "", rest)
             return Plan(direct=assistant.list_documents(rest or "tất cả", filters).text)
         else:
             return Plan(direct=HELP)
@@ -149,24 +168,22 @@ def build_plan(assistant: DocumentAssistant, model: str, turns: List[Turn], filt
         return Plan(direct=HELP)
     if features is not None and feature not in features:
         return Plan(direct=_denied(feature))
-
     if model == "hanoi-metro-tom-tat":
         ref, style = summary_args(text)
         return assistant.plan_summarize(ref, style=style, filters=filters)
     if model == "hanoi-metro-soan-thao":
         topic, kind, refs = report_args(text)
         return assistant.plan_report(topic, kind, doc_refs=refs or None, filters=filters)
-    if clarifier is None:
-        return assistant.plan_ask(text, filters, history=history_text(turns), search_query=search_query_for(turns))
-    clarified = clarifier.handle([(t.role, t.text) for t in turns], user=user, filters=filters)
-    if clarified.ask:                       # câu hỏi lại phải đứng đầu tin nhắn: lượt sau nhận ra nó qua MARKER
-        return Plan(direct=_with_notes(clarified.ask, clarified.notes))
-    turns = [Turn(r, x) for r, x in clarified.turns]
-    plan = assistant.plan_ask(turns[-1].text, filters, history=history_text(turns), search_query=search_query_for(turns))
+    return assistant.plan_ask(text, filters, history=history_text(turns), search_query=search_query_for(turns))
+
+
+def _attach_notes(plan: Plan, notes: List[str]) -> Plan:
+    if not notes:
+        return plan
     if plan.system:
-        plan.notes[:0] = clarified.notes
+        plan.notes[:0] = notes
     else:                                   # trả thẳng (không tìm thấy, liệt kê) không in ghi chú: gắn vào nội dung
-        plan.direct = _with_notes(plan.direct, clarified.notes)
+        plan.direct = _with_notes(plan.direct, notes)
     return plan
 
 
