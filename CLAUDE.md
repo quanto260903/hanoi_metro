@@ -117,7 +117,7 @@ Câu hỏi "văn bản … về giao việc" (không có chữ "nhiệm vụ") v
   - chèn văn bản có bằng chứng về đơn vị sở hữu;
   - giữ tối đa 3 đoạn cho mỗi văn bản;
   - với cặp bản Việt/Anh thì ưu tiên bản tiếng Việt.
-- Mở rộng đoạn cha cho 6 kết quả đầu (`SEARCH_PARENT_EXPAND`). Chưa cài reranker.
+- Mở rộng đoạn cha cho 6 kết quả đầu (`SEARCH_PARENT_EXPAND`). Reranker tắt (`RERANK=off`): đo 04/12 trên CPU tăng R@10 câu tự nhiên 38→45% nhưng ~30 s/câu. Cộng điểm thay chia chỗ 7+1: chỉ hơn 1/180 câu, không đổi.
 - Mọi truy vấn đều mang `Filters` quyền và mức mật; không bao giờ bỏ qua bộ lọc quyền. Năm, loại văn bản được hỏi (`loai_hoi`:
   "Báo cáo nào…", "Tìm quyết định…") và hướng đến/đi trong câu là **ưu tiên**, không lọc cứng (`_preferred`): xen kẽ kết quả
   khớp với không lọc, vì 30–43% văn bản chưa có các trường này.
@@ -192,8 +192,9 @@ và phần file. `file_reply` chạy **trước** `build_plan`. Nếu nó trả 
   `python -m src.map goi-y-gop` → cán bộ điền cột Quyết định → `ap-dung-gop` (src/map/review.py). Gộp lưu nguồn
   "duyet"; tên đã loại vào `config/map/khong_phai_co_quan.txt` để lần dựng lại không gom lại.
 - File đính kèm:
-  - chưa thử trên giao diện LibreChat thật: xem LibreChat có gửi lại file của tin nhắn cũ không (nếu không,
-    file được lấy từ `UploadStore`);
+  - đã thử trên LibreChat thật (máy chủ, 04/12) với 2 XLSX: bảng xác nhận đúng, lượt "đồng ý" ra file, tải được.
+    LibreChat **không gửi lại** file của tin nhắn cũ: lượt sau chỉ có chữ, file lấy từ `UploadStore`.
+    Luồng 1 PDF/DOCX (`ReviewFlow`) chưa thử trên giao diện thật;
   - chưa có bộ dữ liệu thật để đo (bước 4 của lộ trình trong tài liệu thiết kế).
 
 ## Đo thử (`src/eval/`, kết quả trong `data/eval/` và mục "Kết quả đo thử" của tài liệu thiết kế)
