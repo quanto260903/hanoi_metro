@@ -174,3 +174,31 @@ def test_listing_needs_listing_words_tied_to_documents():
     assert parse_query("Cho tôi danh sách các quyết định về khen thưởng", d).listing
     assert parse_query("Liệt kê các tờ trình năm 2026", d).listing
     assert not parse_query("Văn bản yêu cầu đơn vị đứng đầu danh sách dự thầu xác nhận hợp đồng", d).listing
+
+
+class _CountingReranker:
+    """Reranker giả: điểm = vị trí đảo ngược (đoạn cuối pool lên đầu), đếm số lần gọi và số đoạn được chấm."""
+
+    def __init__(self):
+        self.calls, self.pairs = 0, 0
+
+    def compute_score(self, query, texts):
+        self.calls += 1
+        self.pairs += len(texts)
+        return [float(i) for i in range(len(texts))]
+
+
+def test_reranker_scores_merged_pool_once_and_keeps_named_document_first():
+    base = DocRecord(doc_id="", source_file="", source_path="", title="", total_pages=2)
+    docs = [replace(base, doc_id=f"{i:032d}", source_file=f"{i}.pdf") for i in range(40)]
+    docs[0] = replace(docs[0], so_hieu="1910/UBND-ĐT")
+    chunks = [replace(_chunk(d.doc_id, 0), codes=["1910/UBND-ĐT"] if i == 0 else []) for i, d in enumerate(docs)]
+    ranked = [(c.chunk_id, r) for r, c in enumerate(chunks, start=1)]
+    rr = _CountingReranker()
+    engine = SearchEngine(_MemoryStore(docs, chunks), [StaticBranch("vector", ranked)], ABBREV, reranker=rr,
+                          config=SearchConfig(final_k=8))
+    res = engine.search("thông báo về giá vé")
+    assert rr.calls == 1 and rr.pairs == 30 and len(res.evidence) == 8
+    assert res.evidence[0].doc.doc_id == docs[29].doc_id          # điểm reranker quyết định thứ tự, không phải RRF
+    res = engine.search("1910/UBND-ĐT")
+    assert res.evidence[0].doc.doc_id == docs[0].doc_id and rr.calls == 2   # văn bản đúng số hiệu vẫn đứng đầu

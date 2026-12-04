@@ -155,6 +155,9 @@ class SearchEngine:
         q = self.parse(query) if isinstance(query, str) else query
         f = filters or Filters()
         k = k or self.cfg.final_k
+        want = k
+        if self.reranker:      # chấm lại MỘT lần trên kho ứng viên lớn hơn (mỗi lượt _search không tự chấm nữa)
+            k = max(k, self.cfg.rerank_top)
         scope = self.map_scope(q, f)
 
         # năm, loại văn bản được hỏi, hướng đến/đi nêu trong câu: xen kẽ kết quả khớp điều kiện (đứng trước) với kết quả
@@ -169,6 +172,8 @@ class SearchEngine:
             degraded = list(dict.fromkeys(degraded + failed))
         else:
             top, degraded = self._retrieve(q, f, k, branches, scope)
+        if self.reranker:
+            top = self._rerank(q, top)[:want]
 
         parent_ids = [ev.chunk.parent_id for ev in top[: self.cfg.parent_expand]]
         parents = self.store.get_parents(list(dict.fromkeys(parent_ids)))
@@ -275,7 +280,6 @@ class SearchEngine:
             owners = self._owner_evidence(q, f, {ev.doc.doc_id for ev in candidates})
             if owners:
                 candidates = sorted(owners + candidates, key=lambda ev: self._code_tier(ev, q.codes))
-        candidates = self._rerank(q, candidates[: self.cfg.rerank_top])
         return candidates[:k], degraded
 
     def _diversify(self, fused, chunks: Dict[str, Chunk], docs: Dict[str, DocRecord], q: ParsedQuery) -> List[Evidence]:
