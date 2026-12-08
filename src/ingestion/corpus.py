@@ -300,8 +300,8 @@ class Corpus:
 
     def _rapidocr(self, page, page_num: int) -> str:
         if self._ocr is None:
-            from src.ingestion.parsers import StandardOCRParser
-            self._ocr = StandardOCRParser()
+            from src.ingestion.ocr import RapidOCRReader
+            self._ocr = RapidOCRReader()
         return self._ocr.parse(page, page_num)
 
     # ---- trang gửi API

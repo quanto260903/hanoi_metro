@@ -1,25 +1,21 @@
 """
-Hanoi Metro AI Agent - Hybrid Vector Embedder & Qdrant Indexing Module.
+Hanoi Metro AI Agent - Hybrid Vector Embedder.
 Sinh đồng thời Dense Vector (ngữ nghĩa) và Sparse Vector (từ khóa/trọng số từ vựng) cho từng chunk:
 - Hỗ trợ thư viện FlagEmbedding (BAAI/bge-m3) chạy local/GPU.
 - Hỗ trợ chế độ API Embedding (Ollama / OpenAI-compatible cấu hình trong .env) kết hợp
   BM25 Lexical Sparse Vectorizer tối ưu cho tiếng Việt và máy cá nhân.
-- Khởi tạo Qdrant Collection hỗ trợ Hybrid Search (Dense + Sparse) và Upsert dữ liệu kèm đầy đủ Metadata.
+- Nạp và tìm trên Qdrant: src.store.vector.QdrantBranch.
 """
 
-import os
 import re
 import zlib
 import math
-import uuid
 import logging
-from typing import List, Dict, Any, Tuple, Optional, Union
+from typing import List, Tuple, Optional, Union
 from collections import Counter
-from pathlib import Path
 
-from qdrant_client import QdrantClient, models
+from qdrant_client import models
 from src.config import settings
-from src.indexing.chunker import DocumentChunk
 
 logger = logging.getLogger("hanoi_metro.embedder")
 
@@ -207,137 +203,3 @@ class HybridEmbedder:
         """Sinh Dense và Sparse Vector cho một câu truy vấn."""
         dense_vecs, sparse_vecs = self.encode([query])
         return dense_vecs[0], sparse_vecs[0]
-
-
-class QdrantIndexer:
-    """
-    Quản lý khởi tạo Collection và Upsert Hybrid Vectors vào Qdrant.
-    Tối ưu hóa bộ nhớ và hỗ trợ kết nối linh hoạt giữa Docker Qdrant hoặc Local Storage.
-    """
-
-    def __init__(
-        self,
-        client: Optional[QdrantClient] = None,
-        embedder: Optional[HybridEmbedder] = None,
-        collection_name: Optional[str] = None
-    ):
-        self.collection_name = collection_name or settings.qdrant.collection_name
-        self.embedder = embedder or HybridEmbedder()
-        self.client = client or self._get_resilient_qdrant_client()
-
-    def _get_resilient_qdrant_client(self) -> QdrantClient:
-        """
-        Khởi tạo Qdrant Client với cơ chế fallback tự động:
-        Nếu kết nối tới Qdrant server (Docker/localhost:6333) thất bại,
-        tự động chuyển sang lưu trữ file cục bộ tại data/qdrant_storage để không gián đoạn công việc.
-        """
-        try:
-            client = settings.get_qdrant_client()
-            # Kiểm tra kết nối nhanh
-            client.get_collections()
-            logger.info(f"Kết nối thành công tới Qdrant Server tại {settings.qdrant.url}")
-            return client
-        except Exception as e:
-            fallback_dir = settings.project_root / "data" / "qdrant_storage"
-            fallback_dir.mkdir(parents=True, exist_ok=True)
-            logger.warning(f"Không thể kết nối Qdrant Server ({e}). Chuyển sang chế độ Local Qdrant Storage: {fallback_dir}")
-            return QdrantClient(path=str(fallback_dir))
-
-    def create_collection(self, recreate: bool = False) -> None:
-        """
-        Tạo mới hoặc khởi tạo lại Collection hỗ trợ Hybrid Search (Dense + Sparse).
-        """
-        exists = False
-        try:
-            collections = self.client.get_collections().collections
-            exists = any(c.name == self.collection_name for c in collections)
-        except Exception:
-            pass
-
-        if exists:
-            if recreate:
-                logger.info(f"Đang xóa collection cũ '{self.collection_name}' để tạo lại...")
-                self.client.delete_collection(collection_name=self.collection_name)
-            else:
-                logger.info(f"Collection '{self.collection_name}' đã tồn tại và sẵn sàng sử dụng.")
-                return
-
-        # Cấu hình Dense Vector và Sparse Vector theo chuẩn Qdrant Hybrid Search
-        vectors_config = {
-            "dense": models.VectorParams(
-                size=self.embedder.dimension,
-                distance=models.Distance.COSINE
-            )
-        }
-        sparse_vectors_config = {
-            "sparse": models.SparseVectorParams(
-                index=models.SparseIndexParams(on_disk=False)
-            )
-        }
-
-        logger.info(f"Đang tạo Collection '{self.collection_name}' (Dense Dim={self.embedder.dimension}, Sparse=Enabled)...")
-        self.client.create_collection(
-            collection_name=self.collection_name,
-            vectors_config=vectors_config,
-            sparse_vectors_config=sparse_vectors_config
-        )
-        logger.info(f"Đã tạo thành công Hybrid Collection '{self.collection_name}'!")
-
-    def upsert_chunks(
-        self,
-        chunks: List[DocumentChunk],
-        batch_size: int = 16
-    ) -> int:
-        """
-        Mã hóa và Upsert danh sách chunks vào Qdrant theo từng batch tối ưu bộ nhớ.
-        """
-        if not chunks:
-            logger.warning("Không có chunk nào để upsert.")
-            return 0
-
-        self.create_collection(recreate=False)
-
-        total_chunks = len(chunks)
-        total_upserted = 0
-        logger.info(f"Bắt đầu upsert {total_chunks} chunks vào Qdrant (batch_size={batch_size})...")
-
-        for i in range(0, total_chunks, batch_size):
-            batch = chunks[i : i + batch_size]
-            texts = [c.content for c in batch]
-
-            # Sinh Dense & Sparse Vectors
-            dense_vecs, sparse_vecs = self.embedder.encode(texts)
-
-            points: List[models.PointStruct] = []
-            for chunk_obj, dense_v, sparse_v in zip(batch, dense_vecs, sparse_vecs):
-                point_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, chunk_obj.chunk_id))
-
-                # Chuẩn bị metadata payload
-                payload = {
-                    "chunk_id": chunk_obj.chunk_id,
-                    "content": chunk_obj.content,
-                    "raw_content": chunk_obj.raw_content,
-                    "context_header": chunk_obj.context_header,
-                    **chunk_obj.metadata,
-                }
-
-                point = models.PointStruct(
-                    id=point_id,
-                    vector={
-                        "dense": dense_v,
-                        "sparse": sparse_v,
-                    },
-                    payload=payload,
-                )
-                points.append(point)
-
-            self.client.upsert(
-                collection_name=self.collection_name,
-                points=points,
-                wait=True
-            )
-            total_upserted += len(points)
-            logger.info(f"Đã upsert: {total_upserted}/{total_chunks} chunks.")
-
-        logger.info(f"Hoàn thành xuất sắc: Đã index toàn bộ {total_upserted} chunks vào '{self.collection_name}'.")
-        return total_upserted

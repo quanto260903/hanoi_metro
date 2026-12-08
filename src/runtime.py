@@ -106,13 +106,14 @@ class Runtime:
         mode = self.settings.retrieval.rerank.lower()
         if mode == "off":
             return None
-        from src.retrieval.hybrid_search import BGERerankerWrapper
-        wrapper = BGERerankerWrapper()
-        if not wrapper.is_flag_reranker:
+        from src.retrieval.rerank import BGEReranker
+        try:
+            return BGEReranker()
+        except Exception as e:
             if mode == "on":
-                raise RuntimeError("RERANK=on nhưng chưa cài FlagEmbedding / bge-reranker-v2-m3")
+                raise RuntimeError(f"RERANK=on nhưng chưa cài FlagEmbedding / bge-reranker-v2-m3: {e}") from e
+            logger.info(f"Không bật reranker ({e}).")
             return None
-        return wrapper
 
     @cached_property
     def blocklist(self):

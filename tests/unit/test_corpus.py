@@ -197,3 +197,13 @@ def test_page_that_crashed_is_retried_without_tables_then_sent_to_api(tmp_path, 
     corpus.parser.ledger.record(A, 3, corpus.parser.model, "Bảng thiết bị", 10, 10, 0.0001)
     assert corpus.assemble(plans)["assembled"] == 1
     assert "(API)" in (tmp_path / "md" / f"{A}.md").read_text(encoding="utf-8")
+
+
+def test_rapidocr_reader_falls_back_to_page_text_without_engine():
+    from src.ingestion.ocr import RapidOCRReader
+    reader = RapidOCRReader.__new__(RapidOCRReader)
+    reader._engine = None
+    page = SimpleNamespace(get_text=lambda kind: "  Công văn số 916  ")
+    assert reader.parse(page, 1) == "Công văn số 916"
+    empty = SimpleNamespace(get_text=lambda kind: "")
+    assert "trang 2" in reader.parse(empty, 2)

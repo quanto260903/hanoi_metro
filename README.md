@@ -1,170 +1,78 @@
-# Hanoi Metro AI Agent - Hệ Thống Xử Lý Tài Liệu & Lập Báo Cáo Tự Động
-**Dự án:** Trợ lý AI Agent xử lý tài liệu kỹ thuật, tờ trình và tự động lập báo cáo cho **Công ty TNHH MTV Đường sắt Hà Nội (Hanoi Metro)**.  
-**Giai đoạn 1:** Khung dự án & Ingestion Pipeline đa luồng (Page-level Classifier & OpenAI-compatible Parsers).
+# Hanoi Metro AI Agent - Trợ lý tài liệu nội bộ
+**Dự án:** hỏi đáp, tóm tắt và soạn thảo trên kho văn bản nội bộ của **Công ty TNHH MTV Đường sắt Hà Nội (Hanoi Metro)**,
+dùng qua LibreChat (gateway tương thích OpenAI, mục 8) hoặc MCP server.
 
 ---
 
-## 1. Kiến Trúc Tổng Thể (Giai Đoạn 1)
+## 1. Tổng quan luồng dữ liệu
 
 ```mermaid
-flowchart TD
-    A[Thư mục PDF gốc: data/raw_pdfs/] --> B[Ingestion Pipeline: pipeline.py]
-    B --> C{SQLite: state.db<br>Kiểm tra MD5 Hash}
-    C -- Đã xử lý & Không đổi -- --> D[Bỏ qua - SKIPPED]
-    C -- Mới hoặc đã thay đổi -- --> E[Đọc từng trang qua PyMuPDF & OpenCV]
-    
-    E --> F[Bộ phân loại trang: classifier.py]
-    
-    F -- Text tiếng Việt chuẩn, ít ảnh (<15%), không bảng phức tạp -- --> G[Luồng 1: DIRECT_TEXT<br>DirectTextParser]
-    F -- Scan đánh máy ngay ngắn, rõ nét, văn bản thường -- --> H[Luồng 2: STANDARD_OCR<br>Docling / RapidOCR]
-    F -- Bảng phức tạp AFC/OCC, scan mờ/nghiêng, chữ viết tay/CamScanner -- --> I[Luồng 3: VLM<br>Render 300 DPI + OpenAI VLM API]
-    
-    G --> J[Chuẩn hóa Markdown & Nối bảng liên trang]
-    H --> J
-    I --> J
-    
-    J --> K[Gắn Header Metadata YAML Frontmatter]
-    K --> L[Lưu file kết quả: data/processed_md/{stem}.md]
-    K --> M[Ghi nhận trạng thái hoàn tất vào SQLite]
+flowchart LR
+    PDF[PDF gốc D:/40GB] --> PR[page_router<br>ngoài repo: phân luồng từng trang]
+    PR --> CO[src.ingestion.corpus<br>trang có chữ: PyMuPDF · trang scan: VLM API]
+    DOC[Word / Excel] --> OF[src.ingestion.office]
+    CO --> MD[Markdown data/corpus_md]
+    OF --> MD
+    MD --> IX[src.cli index<br>cắt đoạn theo hồ sơ, danh sách chặn tài liệu mật]
+    IX --> ST[(SQLite + Qdrant)]
+    ST --> EN[src.indexing.enrich · src.map<br>metadata, quan hệ, bản đồ thực thể]
+    ST --> GW[src.gateway.server<br>hỏi đáp có trích dẫn]
+    GW --> LC[LibreChat]
+```
+
+- Bóc tách PDF: mục 9. Word/Excel: `python -m src.ingestion.office chay`.
+- Nạp chỉ mục và trợ lý: mục 7. Gateway, VLM qua API: mục 8.
+
+---
+
+## 2. Cấu trúc mã nguồn
+
+Mỗi thư mục lo một việc; các thư mục nói chuyện với nhau qua giao diện trong `src/store/base.py`
+(`DocumentStore`, `SearchBranch`, `Filters`), nên đổi nơi lưu (SQLite → PostgreSQL) hay thêm nhánh tìm không phải sửa phần khác.
+
+```
+src/
+├── ingestion/   corpus.py (bóc tách PDF theo page_router) · cloud_vlm.py (VLM API: hạn mức, sổ chi phí, chặn tài liệu mật)
+│                ocr.py (RapidOCR trên máy) · office.py (Word/Excel) · pilot.py, rehearsal.py (chạy thử, ước tính chi phí)
+├── text/        normalize.py (NFC, lỗi font, vòng lặp VLM) · codes.py (số hiệu, mã) · abbrev.py (từ điển viết tắt)
+├── indexing/    document.py · structure.py (làm sạch, thể thức, đề mục, bảng) · profiles.py (hồ sơ H1–H4)
+│                structured.py (cắt đoạn parent–child) · indexer.py (danh sách chặn, nạp tăng dần)
+│                embedder.py (bge-m3 dense + sparse) · enrich.py (metadata, quan hệ, nhiệm vụ) · models.py
+├── store/       base.py (giao diện) · sqlite.py · postgres.py · vector.py (Qdrant) · mongo_map.py (chỉ để benchmark)
+├── retrieval/   query.py (phân tích câu hỏi) · engine.py (tìm lai, RRF, mục cha) · rerank.py (bge-reranker, mặc định tắt)
+├── map/         bản đồ thực thể, hỏi lại viết tắt (clarify.py), rà soát gộp tên (review.py)
+├── access/      phân quyền theo phòng ban, đăng ký người dùng
+├── agent/       assistant.py (hỏi đáp · tóm tắt · soạn thảo · liệt kê) · tasks.py · relations.py · prompts.py · llm.py · mcp_server.py
+├── files/       file đính kèm: review.py (PDF/DOCX) · excel_flow.py, excel.py (ghép 2 XLSX) · scan.py (PDF scan) · uploads.py
+├── gateway/     server.py (API tương thích OpenAI cho LibreChat) · documents.py (liên kết mở tài liệu gốc)
+├── eval/        đo tìm kiếm (bakeoff.py), sinh câu hỏi, đo Excel, đo phân tích văn bản
+├── runtime.py   ghép các thành phần theo .env
+├── config.py    đọc cấu hình từ .env
+└── cli.py
 ```
 
 ---
 
-## 2. Cấu Trúc Thư Mục Dự Án
+## 3. Cài đặt môi trường (Windows & Server)
 
-```
-hanoi_metro_agent/
-├── docker-compose.yml       # Khởi chạy Qdrant Vector DB (kèm volume local data/qdrant_storage)
-├── requirements.txt         # Danh mục thư viện Python (PyMuPDF, OpenCV, OpenAI, Pydantic, v.v.)
-├── .env.example             # Mẫu cấu hình môi trường cho VLM, LLM, Embedding, Qdrant
-├── .env                     # File môi trường thực tế (chứa API Key & Base URL)
-├── README.md                # Tài liệu hướng dẫn cài đặt và vận hành
-├── data/
-│   ├── raw_pdfs/            # Nơi đặt các tài liệu PDF đầu vào của Hanoi Metro
-│   ├── processed_md/        # Nơi lưu trữ file Markdown đầu ra đã xử lý
-│   └── state.db             # Cơ sở dữ liệu SQLite theo dõi trạng thái ingestion
-└── src/
-    ├── __init__.py
-    ├── config.py            # Quản lý cấu hình tập trung từ .env bằng Pydantic
-    └── ingestion/
-        ├── __init__.py
-        ├── classifier.py    # Logic phân loại trang bằng PyMuPDF + OpenCV (DIRECT_TEXT, STANDARD_OCR, VLM)
-        ├── parsers.py       # Triển khai 3 parser (DirectText, StandardOCR, VLM kèm System Prompt Metro)
-        └── pipeline.py      # Điều phối pipeline, quản lý state.db, nối bảng và CLI
-```
-
----
-
-## 3. Hướng Dẫn Cài Đặt Môi Trường (Windows & Server)
-
-### Bước 1: Tạo môi trường ảo Python
-Khuyến nghị sử dụng Python 3.10, 3.11 hoặc 3.12:
+Khuyến nghị Python 3.11:
 ```powershell
-# Chuyển vào thư mục dự án
 cd hanoi_metro_agent
-
-# Tạo môi trường ảo
-python -m venv venv
-
-# Kích hoạt môi trường ảo trên Windows PowerShell
-.\venv\Scripts\Activate.ps1
-```
-
-### Bước 2: Cài đặt các gói phụ thuộc
-```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
 pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
-### Bước 3: Khởi chạy Qdrant & Ollama bằng Docker
-Dành cho môi trường dev local để lưu trữ vector và tự host VLM:
-```powershell
-docker compose up -d
-```
-- **Qdrant Web Dashboard:** [http://localhost:6333/dashboard](http://localhost:6333/dashboard) (lưu tại `./data/qdrant_storage/`)
-- **Ollama API:** [http://localhost:11434](http://localhost:11434) (weights lưu tại `./data/ollama_storage/`)
-
-### Bước 4: Tải mô hình VLM về Ollama
-Nếu bạn chạy Ollama (trực tiếp trên Windows hoặc qua container Docker ở bước 3):
-```powershell
-# Tải model Vision khuyến nghị (chuyên xử lý bảng biểu & chữ viết tay)
-ollama run llama3.2-vision:11b
-
-# Hoặc tải model tối ưu tiếng Việt và tài liệu kỹ thuật
-ollama run qwen2.5-vl:7b
-```
+Qdrant chạy bằng Docker (`docker compose up -d`, dashboard [http://localhost:6333/dashboard](http://localhost:6333/dashboard)).
+Mô hình nhúng bge-m3 chạy qua Ollama trên máy: `ollama pull bge-m3`.
 
 ---
 
-## 4. Cấu Hình Tự Host VLM Qua Ollama (`.env`)
+## 4. Cấu hình (`.env`)
 
-Toàn bộ luồng bóc tách VLM hiện đã được cấu hình **chạy hoàn toàn nội bộ thông qua mô hình tự host trên Ollama**, không phụ thuộc vào Internet hay Cloud API:
-
-```ini
-# Cấu hình VLM tự host nội bộ qua Ollama
-VLM_PROVIDER=ollama
-VLM_BASE_URL=http://localhost:11434
-VLM_API_KEY=ollama
-VLM_MODEL_NAME=llama3.2-vision:11b
-VLM_TEMPERATURE=0.1
-VLM_MAX_TOKENS=4096
-VLM_TIMEOUT_SECONDS=180
-
-# Cấu hình LLM & Embedding (cũng có thể tự host qua Ollama)
-LLM_BASE_URL=http://localhost:11434/v1
-LLM_API_KEY=ollama
-LLM_MODEL_NAME=qwen2.5:14b
-
-EMBEDDING_BASE_URL=http://localhost:11434/v1
-EMBEDDING_API_KEY=ollama
-EMBEDDING_MODEL_NAME=bge-m3
-```
-
----
-
-## 5. Vận Hành Ingestion Pipeline
-
-### 5.1. Thêm tài liệu PDF vào thư mục
-Đặt các file PDF (biên bản khảo sát, tờ trình, báo cáo kỹ thuật Tuyến 2A, Tuyến 3.1, hồ sơ AFC, báo giá thiết bị Cisco, HPE, Dell) vào thư mục:
-```
-data/raw_pdfs/
-```
-
-### 5.2. Chạy Pipeline bóc tách tự động
-```powershell
-# Chạy toàn bộ tài liệu trong data/raw_pdfs/
-python -m src.ingestion.pipeline
-
-# Chỉ chạy phân loại (Dry-run: kiểm tra luồng classifier mà không tốn token gọi VLM)
-python -m src.ingestion.pipeline --dry-run
-
-# Bắt buộc xử lý lại toàn bộ file (bỏ qua cache SQLite)
-python -m src.ingestion.pipeline --force
-
-# Xử lý một file PDF cụ thể
-python -m src.ingestion.pipeline --file "data/raw_pdfs/Bien_ban_thiet_bi_DC_Duy_Tan.pdf"
-
-# Xem thống kê số lượng file và loại trang đã xử lý trong state.db
-python -m src.ingestion.pipeline --status
-```
-
----
-
-## 6. Tiêu Chí Phân Loại Trang & System Prompt
-
-### 6.1. Logic phân loại trang (Page Classifier)
-| Luồng | Điều kiện kỹ thuật nhận diện | Parser đảm nhiệm |
-| :--- | :--- | :--- |
-| **`DIRECT_TEXT`** | Lớp text tiếng Việt chuẩn, không lỗi mã hóa CID/font, diện tích ảnh $\le 15\%$, không phát hiện lưới ô bảng biểu phức tạp. | `DirectTextParser` (PyMuPDF blocks + pdfplumber) |
-| **`STANDARD_OCR`** | Trang scan dạng ảnh, độ sắc nét cao (Laplacian variance $\ge 90$), độ nghiêng $\le 1.5^\circ$, văn bản đánh máy bố cục thông thường. | `StandardOCRParser` (Docling / RapidOCR) |
-| **`VLM`** | Phát hiện bảng biểu kỹ thuật $\ge 4$ ô lưới hoặc $\ge 8$ điểm giao; trang scan bị mờ/nghiêng; có dấu hiệu CamScanner/bóng tối góc do chụp điện thoại; chữ viết tay/con dấu phê duyệt. | `VLMParser` (Render 300 DPI Base64 + OpenAI VLM API) |
-
-### 6.2. System Prompt chuyên biệt cho VLM Hanoi Metro
-System Prompt được tối ưu hóa chuyên sâu:
-- **Chuẩn hóa thể thức hành chính:** Nghị định 30/2020/NĐ-CP (Quốc hiệu, Tiêu ngữ, Số ký hiệu, Trích yếu, Chữ ký, Dấu đỏ).
-- **Từ điển thuật ngữ:** AFC (TVM, AG, BOM, PCA, Thẻ thông minh), OCC, Tuyến 2A (Cát Linh - Hà Đông), Tuyến 3.1 (Nhổn - Ga Hà Nội), Thiết bị mạng & máy chủ (Cisco, HPE, Dell, Fortigate, APC UPS, Tủ Rack DC Duy Tân).
-- **Chuẩn bảng biểu Markdown:** Giữ nguyên 100% cột, đơn giá, số lượng; tự động nối liền nếu bảng kéo dài sang trang tiếp theo.
-- **Nhận diện chữ viết tay:** Ghi chú rõ `[Viết tay: ...]`, `[Chữ ký: ...]`, `[Dấu đỏ: ...]`.
+Sao chép `.env.example` thành `.env` rồi điền khóa API. Mỗi biến có chú thích ngay trong `.env.example`.
+Cấu hình hiện dùng: LLM và VLM qua API OpenAI, nhúng bge-m3 qua Ollama trên máy (mục 8.4).
 
 ---
 
@@ -189,22 +97,7 @@ flowchart LR
     A --> M[MCP server → LibreChat]
 ```
 
-### 7.1. Cấu trúc mã nguồn mới
-
-```
-src/
-├── text/          normalize.py (NFC, lỗi font, chữ dính, vòng lặp VLM) · codes.py (số hiệu, mã) · abbrev.py (từ điển viết tắt)
-├── indexing/      document.py · structure.py (làm sạch, thể thức, đề mục, bảng) · profiles.py (H1–H4)
-│                  structured.py (chunker theo hồ sơ, parent–child) · indexer.py (danh sách chặn, nạp tăng dần)
-├── store/         base.py (giao diện adapter) · sqlite.py · postgres.py · vector.py (Qdrant)
-├── retrieval/     query.py (phân tích câu hỏi) · engine.py (2 nhánh song song, RRF, đa dạng hóa, mục cha)
-├── agent/         assistant.py (ask · summarize · draft_report · list · read) · prompts.py · llm.py · mcp_server.py
-├── eval/          bakeoff.py (Recall@5/10, MRR, p95 theo loại câu hỏi; C1 / C2 / C4)
-├── runtime.py     ghép thành phần theo .env
-└── cli.py
-data/dictionaries/synonym_dict.json   từ điển viết tắt (approved=true mới được dùng)
-data/eval/questions.jsonl             bộ câu hỏi mẫu (mở rộng tới ~120 câu)
-```
+Cấu trúc mã nguồn: mục 2.
 
 ### 7.2. Vận hành
 

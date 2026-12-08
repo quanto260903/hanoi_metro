@@ -5,7 +5,6 @@ import pytest
 from src.indexing.indexer import Blocklist, BlockedDocumentError, BlocklistNotConfigured
 from src.ingestion.cloud_vlm import BudgetExceeded, CloudVLMParser, VLMLedger, VLMUnavailable, is_looping, render_strips
 
-from conftest import ROOT
 
 MD5 = "a" * 32
 
@@ -101,15 +100,6 @@ def test_stops_before_exceeding_budget(tmp_path):
     with pytest.raises(BudgetExceeded):
         parser.parse_page(FakePage(), 2, MD5)
     assert len(client.requests) == 1
-
-
-def test_pipeline_skips_blocked_pdf_entirely(tmp_path, monkeypatch):
-    from src.ingestion.pipeline import IngestionPipeline, StateManager
-    pdf = next((ROOT / "data" / "raw_pdfs").glob("Biên bản*.pdf"))
-    pipe = IngestionPipeline(raw_dir=pdf.parent, processed_dir=tmp_path, db_path=tmp_path / "state.db")
-    monkeypatch.setattr(pipe, "blocklist", Blocklist({StateManager.compute_md5(pdf)}))
-    assert pipe.process_file(pdf) == "BLOCKED"
-    assert list(tmp_path.glob("*.md")) == []
 
 
 def test_strips_overlap_and_cover_whole_page():

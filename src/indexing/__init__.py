@@ -1,15 +1,4 @@
 """
 Hanoi Metro AI Agent - Indexing Package.
+Cắt đoạn theo hồ sơ (structured.py), nạp chỉ mục (indexer.py), nhúng vector (embedder.py), bổ sung metadata (enrich.py).
 """
-
-from src.indexing.chunker import MarkdownDocumentChunker, DocumentChunk, MarkdownTablePreserver
-from src.indexing.embedder import HybridEmbedder, QdrantIndexer, BM25LexicalSparseVectorizer
-
-__all__ = [
-    "MarkdownDocumentChunker",
-    "DocumentChunk",
-    "MarkdownTablePreserver",
-    "HybridEmbedder",
-    "QdrantIndexer",
-    "BM25LexicalSparseVectorizer",
-]

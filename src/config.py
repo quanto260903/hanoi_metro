@@ -25,7 +25,7 @@ except ImportError:
 
 
 class VLMConfig(BaseModel):
-    """Cấu hình kết nối Vision Language Model (Tự host Ollama hoặc OpenAI-compatible API)."""
+    """Cấu hình VLM qua API tương thích OpenAI (CloudVLMParser: đọc trang scan, có hạn mức chi phí)."""
     provider: str = Field(
         default_factory=lambda: os.getenv("VLM_PROVIDER", "ollama"),
         description="Nhà cung cấp VLM: 'ollama' (tự host) hoặc 'openai'"
@@ -42,10 +42,6 @@ class VLMConfig(BaseModel):
         default_factory=lambda: os.getenv("VLM_MODEL_NAME", "qwen2.5vl:3b"),
         description="Tên mô hình VLM tự host trên Ollama"
     )
-    temperature: float = Field(
-        default_factory=lambda: float(os.getenv("VLM_TEMPERATURE", "0.1")),
-        description="Nhiệt độ sinh text (thấp để trích xuất dữ liệu chính xác)"
-    )
     max_tokens: int = Field(
         default_factory=lambda: int(os.getenv("VLM_MAX_TOKENS", "16384")),
         description="Số token tối đa cho kết quả trả về của VLM (trang bảng rất dày có thể cần tới 16.384)"
@@ -54,11 +50,6 @@ class VLMConfig(BaseModel):
         default_factory=lambda: int(os.getenv("VLM_TIMEOUT_SECONDS", "180")),
         description="Thời gian timeout khi gọi VLM tự host"
     )
-    num_ctx: int = Field(
-        default_factory=lambda: int(os.getenv("VLM_NUM_CTX", "6144")),
-        description="Context window Ollama cấp cho model (mặc định 16384 tokens)"
-    )
-
     budget_usd: float = Field(
         default_factory=lambda: float(os.getenv("VLM_BUDGET_USD", "1.0")),
         description="Hạn mức chi phí VLM API đã duyệt (USD, cộng dồn mọi lần chạy); chạm hạn mức thì pipeline dừng"
@@ -82,11 +73,6 @@ class VLMConfig(BaseModel):
         default_factory=lambda: os.getenv("VLM_REASONING_EFFORT", ""),
         description="Trống = không gửi tham số; 'none' tắt thinking khi dùng Gemini 2.5 Flash (token suy luận tính theo giá đầu ra)"
     )
-
-    @property
-    def is_ollama(self) -> bool:
-        """Kiểm tra xem VLM có đang trỏ về Ollama self-hosted hay không."""
-        return self.provider.lower() == "ollama" or "11434" in self.base_url
 
     @property
     def is_cloud(self) -> bool:
@@ -145,11 +131,7 @@ class QdrantConfig(BaseModel):
     """Cấu hình kết nối cơ sở dữ liệu vector Qdrant."""
     host: str = Field(default_factory=lambda: os.getenv("QDRANT_HOST", "127.0.0.1"))
     port: int = Field(default_factory=lambda: int(os.getenv("QDRANT_PORT", "6333")))
-    grpc_port: int = Field(default_factory=lambda: int(os.getenv("QDRANT_GRPC_PORT", "6334")))
     api_key: Optional[str] = Field(default_factory=lambda: os.getenv("QDRANT_API_KEY", "") or None)
-    collection_name: str = Field(
-        default_factory=lambda: os.getenv("QDRANT_COLLECTION_NAME", "hanoi_metro_documents")
-    )
 
     @property
     def url(self) -> str:
@@ -157,10 +139,7 @@ class QdrantConfig(BaseModel):
 
 
 class IngestionConfig(BaseModel):
-    """Cấu hình thư mục lưu trữ và ngưỡng phân loại trang của Ingestion Pipeline."""
-    raw_pdfs_dir: Path = Field(
-        default_factory=lambda: Path(os.getenv("RAW_PDFS_DIR", "data/raw_pdfs"))
-    )
+    """Cấu hình thư mục dữ liệu bóc tách và độ phân giải ảnh gửi VLM."""
     processed_md_dir: Path = Field(
         default_factory=lambda: Path(os.getenv("PROCESSED_MD_DIR", "data/processed_md"))
     )
@@ -171,38 +150,9 @@ class IngestionConfig(BaseModel):
         default_factory=lambda: os.getenv("LOG_LEVEL", "INFO")
     )
 
-    # Các ngưỡng phân loại trang (Page Classifier)
-    image_dpi: int = Field(
-        default_factory=lambda: int(os.getenv("IMAGE_DPI", "300")),
-        description="Độ phân giải render ảnh PDF cho Classifier (chuẩn 300 DPI)"
-    )
     image_dpi_vlm: int = Field(
         default_factory=lambda: int(os.getenv("IMAGE_DPI_VLM", "150")),
         description="Độ phân giải render ảnh PDF gửi cho VLM API (150 DPI, detail=high với OpenAI)"
-    )
-    image_ratio_threshold: float = Field(
-        default_factory=lambda: float(os.getenv("IMAGE_RATIO_THRESHOLD", "0.15")),
-        description="Ngưỡng diện tích ảnh tối đa cho luồng DIRECT_TEXT"
-    )
-    classifier_blur_threshold: float = Field(
-        default_factory=lambda: float(os.getenv("CLASSIFIER_BLUR_THRESHOLD", "90.0")),
-        description="Phương sai toán tử Laplacian; nhỏ hơn ngưỡng này xem như bị mờ"
-    )
-    classifier_skew_threshold: float = Field(
-        default_factory=lambda: float(os.getenv("CLASSIFIER_SKEW_THRESHOLD", "1.5")),
-        description="Độ lệch góc nghiêng tối đa cho phép (độ)"
-    )
-    min_text_chars_direct: int = Field(
-        default_factory=lambda: int(os.getenv("MIN_TEXT_CHARS_DIRECT", "120")),
-        description="Số ký tự tối thiểu để xác nhận có lớp text chuẩn"
-    )
-    max_font_error_ratio: float = Field(
-        default_factory=lambda: float(os.getenv("MAX_FONT_ERROR_RATIO", "0.03")),
-        description="Tỉ lệ ký tự lỗi font tối đa chấp nhận được"
-    )
-    complex_table_cell_threshold: int = Field(
-        default_factory=lambda: int(os.getenv("COMPLEX_TABLE_CELL_THRESHOLD", "4")),
-        description="Số ô bảng lưới tối thiểu để đánh dấu là bảng phức tạp"
     )
 
 
@@ -443,8 +393,6 @@ class AppSettings:
                 setattr(self.retrieval, attr, self.project_root / value)
 
         # Chuẩn hóa đường dẫn tương đối theo project root
-        if not self.ingestion.raw_pdfs_dir.is_absolute():
-            self.ingestion.raw_pdfs_dir = self.project_root / self.ingestion.raw_pdfs_dir
         if not self.ingestion.processed_md_dir.is_absolute():
             self.ingestion.processed_md_dir = self.project_root / self.ingestion.processed_md_dir
         if not self.ingestion.state_db_path.is_absolute():
@@ -456,7 +404,6 @@ class AppSettings:
 
     def _ensure_directories(self) -> None:
         """Đảm bảo các thư mục dữ liệu cần thiết được khởi tạo."""
-        self.ingestion.raw_pdfs_dir.mkdir(parents=True, exist_ok=True)
         self.ingestion.processed_md_dir.mkdir(parents=True, exist_ok=True)
         self.ingestion.state_db_path.parent.mkdir(parents=True, exist_ok=True)
 
