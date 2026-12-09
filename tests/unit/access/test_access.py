@@ -20,9 +20,8 @@ from src.retrieval.engine import SearchEngine
 from src.retrieval.query import parse_query
 from src.store.base import AccessScope, Filters
 
-from conftest import FakeLLM, ROOT
+from conftest import ABBREV, BB_ID, KEY, ROOT, FakeLLM, _content
 
-from test_gateway import ABBREV, BB_ID, KEY, _content
 
 CONFIG = ROOT / "config" / "access"
 

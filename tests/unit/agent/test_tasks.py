@@ -1,7 +1,7 @@
 """Hỏi nhiệm vụ được giao theo phòng + thời gian (src/agent/tasks.py, SQLiteStore.tasks_query) – dữ liệu giả."""
 from datetime import date
 
-from conftest import FakeLLM
+from conftest import FakeLLM, ids, put
 from src.agent.assistant import DocumentAssistant
 from src.agent.tasks import parse_task_question
 from src.config import AgentConfig
@@ -9,7 +9,6 @@ from src.map.lookup import EntityMap
 from src.retrieval.engine import SearchEngine
 from src.store.base import NGUON_AI, AccessScope, DocTask, Filters
 from src.text.abbrev import AbbreviationDictionary
-from test_map import catalog, ids, put  # noqa: F401  (fixture danh mục dùng chung)
 
 TODAY = date(2026, 12, 2)
 UNITS = {"phong ke hoach du an": ("KHDA", "Phòng Kế hoạch – Dự án"), "xn2a": ("XN2", "Xí nghiệp 2A")}

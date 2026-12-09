@@ -19,8 +19,8 @@ Tài liệu chi tiết (đọc khi cần sâu hơn file này):
 
 ```bash
 # luôn dùng python của .venv (python toàn cục thiếu qdrant_client) và bật UTF-8 cho console Windows
-PYTHONIOENCODING=utf-8 .venv/Scripts/python.exe -m pytest            # unit test (tests/unit, ~190 test)
-PYTHONIOENCODING=utf-8 .venv/Scripts/python.exe -m pytest tests/unit/test_clarify.py
+PYTHONIOENCODING=utf-8 .venv/Scripts/python.exe -m pytest            # 241 test: tests/unit/<module>/ theo src/, tests/integration/
+PYTHONIOENCODING=utf-8 .venv/Scripts/python.exe -m pytest tests/unit/map        # một module; tiện ích dùng chung ở tests/conftest.py
 .venv/Scripts/python.exe -m src.gateway.server                         # gateway http://127.0.0.1:8766/v1
 .venv/Scripts/python.exe -m src.map cho-duyet                          # sổ viết tắt chờ duyệt
 .venv/Scripts/python.exe -m src.map duyet-ten <ma> --nguoi <email> [--thuc-the <eid> | --nghia "..."]
@@ -166,7 +166,7 @@ và phần file. `file_reply` chạy **trước** `build_plan`. Nếu nó trả 
 - Không ghi nội dung câu hỏi vào nhật ký hay sổ duyệt.
 - Từ điển chỉ dùng mục `approved: true`. Nghĩa mới cần khởi động lại gateway mới vào bước mở rộng;
   thực thể mới có hiệu lực ngay qua cache mtime.
-- Test dùng dữ liệu giả. Tên chuẩn của thực thể lấy từ store (ví dụ `_xn2(store)` trong `test_clarify.py`), không viết cứng.
+- Test dùng dữ liệu giả. Tên chuẩn của thực thể lấy từ store (ví dụ `_xn2(store)` trong `tests/integration/test_clarify.py`), không viết cứng.
 - Tra viết tắt dùng khóa chính xác (bộ nhớ hoặc SQL), không dùng vector. Vector chỉ dùng ở Bước 5, khi đã biết nghĩa.
 - Giữ SQLite (sau này PostgreSQL, `src/store/postgres.py`). `src/store/mongo_map.py` chỉ để benchmark,
   không phải hướng chính.

@@ -16,8 +16,7 @@ from src.retrieval.engine import SearchEngine
 from src.store.base import Filters
 from src.text.abbrev import AbbreviationDictionary
 
-from conftest import FakeLLM, ROOT
-from test_map import catalog, ids, put  # noqa: F401  (fixture dùng chung)
+from conftest import ROOT, FakeLLM, ids, put
 
 KEY = "test-key"
 ABBREV = AbbreviationDictionary.load(ROOT / "data" / "dictionaries" / "synonym_dict.json")

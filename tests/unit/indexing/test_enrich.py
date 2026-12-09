@@ -21,8 +21,7 @@ from src.retrieval.engine import SearchEngine
 from src.retrieval.query import parse_query
 from src.store.base import NGUON_AI, NGUON_DUYET, NGUON_LUAT, DocField, DocRelation, Filters
 
-from conftest import FakeLLM
-from test_gateway import ABBREV
+from conftest import ABBREV, FakeLLM
 
 
 def _doc(n: str, **kw) -> DocRecord:

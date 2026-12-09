@@ -4,7 +4,7 @@ from openpyxl import load_workbook
 from src.map import review
 from src.map.build import build_map
 from src.store.base import Entity, Filters
-from test_map import catalog, ids, put  # noqa: F401
+from conftest import ids, put
 
 
 def test_suggestions_merge_same_agency_and_drop_titles():

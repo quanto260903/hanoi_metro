@@ -22,9 +22,7 @@ from src.indexing.indexer import Blocklist
 from src.retrieval.engine import SearchEngine
 from src.text.abbrev import AbbreviationDictionary
 
-from conftest import FakeLLM, ROOT
-from test_map import ids, put
-
+from conftest import ROOT, FakeLLM, ids, put
 KEY = "test-key"
 ABBREV = AbbreviationDictionary.load(ROOT / "data" / "dictionaries" / "synonym_dict.json")
 SYNONYMS = ROOT / "config" / "excel" / "ten_cot.yaml"

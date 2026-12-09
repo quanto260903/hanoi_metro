@@ -119,8 +119,9 @@ python -m src.cli eval data/eval/questions.jsonl
 # Ứng viên viết tắt khai thác từ kho để văn thư duyệt rồi thêm vào synonym_dict.json
 python -m src.cli mine-abbrev
 
-# Kiểm thử
-python -m pytest
+# Kiểm thử: tests/unit/<module>/ theo đúng thư mục src/, tests/integration/ cho test qua nhiều module
+python -m pytest                         # tất cả
+python -m pytest tests/unit/map          # chỉ một module
 ```
 
 ### 7.3. Kết nối LibreChat (đã cấu hình sẵn)

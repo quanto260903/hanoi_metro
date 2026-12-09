@@ -1,14 +1,11 @@
 """Hỏi quan hệ giữa các văn bản (src/agent/relations.py, DocumentAssistant.plan_relations) – dữ liệu giả."""
-from conftest import FakeLLM
+from conftest import FakeLLM, ids, put
 from src.agent.assistant import DocumentAssistant
 from src.agent.relations import parse_relation_question
 from src.config import AgentConfig
 from src.retrieval.engine import SearchEngine
 from src.store.base import NGUON_LUAT, AccessScope, DocRelation, Filters
 from src.text.abbrev import AbbreviationDictionary
-from test_map import ids, put
-
-
 def test_parse_direction_and_kind():
     r = parse_relation_question("Văn bản nào thay thế Quyết định 21/2023/QĐ-UBND?")
     assert (r.code, r.kinds, r.direction) == ("21/2023/QĐ-UBND", ["thay_the"], "in")

@@ -1,44 +1,18 @@
 """Bản đồ thực thể (src.map): mọi văn bản ở đây là dữ liệu giả."""
 
-from pathlib import Path
-from typing import List, Optional
+from typing import Optional
 
 import pytest
 
-from src.access.policy import load_policy
-from src.indexing.models import Chunk, DocRecord, ParentSection
 from src.map.build import build_map, map_document
-from src.map.catalog import AliasMatcher, load_catalog
+from src.map.catalog import AliasMatcher
 from src.map.lookup import EntityMap, strip_phrases, unit_lines
 from src.retrieval.engine import SearchConfig, SearchEngine
 from src.store.base import NGUON_AI, NGUON_DUYET, NGUON_LUAT, AccessScope, DocEntity, DocField, Filters, alias_key
 from src.text.abbrev import AbbreviationDictionary
 
-ROOT = Path(__file__).resolve().parents[2]
+from conftest import ids, put
 
-
-@pytest.fixture(scope="module")
-def catalog():
-    policy = load_policy(ROOT / "config" / "access", enabled=False)
-    return load_catalog(ROOT / "config" / "map", policy.departments)
-
-
-def put(store, doc_id: str, pages: List[str], **meta) -> DocRecord:
-    doc = DocRecord(doc_id=doc_id, source_file=meta.pop("source_file", f"{doc_id[:6]}.pdf"),
-                    source_path=meta.pop("source_path", f"D:/kho/{doc_id[:6]}.pdf"), title=meta.pop("title", "Văn bản giả"),
-                    total_pages=len(pages), **meta)
-    parents, chunks = [], []
-    for i, text in enumerate(pages, 1):
-        pid = f"{doc_id}-p{i}"
-        parents.append(ParentSection(pid, doc_id, "", text, i, i))
-        ctx = f"[{doc.so_hieu} | {doc.trich_yeu}]"
-        chunks.append(Chunk(f"{doc_id}-c{i}", doc_id, pid, i, i, i, "", ctx, text, f"{ctx} {text}"))
-    store.upsert_document(doc, parents, chunks)
-    return doc
-
-
-def ids(n: int) -> str:
-    return f"{n:032x}"
 
 
 GTVT_CV = dict(

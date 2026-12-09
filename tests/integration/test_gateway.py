@@ -9,13 +9,8 @@ from src.config import AgentConfig
 from src.gateway.server import Turn, create_app, search_query_for
 from src.indexing.indexer import Blocklist
 from src.retrieval.engine import SearchEngine
-from src.text.abbrev import AbbreviationDictionary
 
-from conftest import FakeLLM, ROOT
-
-ABBREV = AbbreviationDictionary.load(ROOT / "data" / "dictionaries" / "synonym_dict.json")
-KEY = "test-key"
-BB_ID = "e2311c730de842ef3c56314f98f4250e"
+from conftest import ABBREV, BB_ID, KEY, FakeLLM, _content
 
 
 def _client(store, reply="Cisco Switch N3K93180 bị hỏng [1].", external=False, blocked=(), blocklist=None):
@@ -29,10 +24,6 @@ def _ask(client, text, model="hanoi-metro-hoi-dap", stream=False, history=()):
     messages = [{"role": r, "content": c} for r, c in history] + [{"role": "user", "content": text}]
     return client.post("/v1/chat/completions", headers={"Authorization": f"Bearer {KEY}"},
                        json={"model": model, "messages": messages, "stream": stream})
-
-
-def _content(resp) -> str:
-    return resp.json()["choices"][0]["message"]["content"]
 
 
 def test_rejects_missing_or_wrong_key(indexed_store):
