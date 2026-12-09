@@ -10,6 +10,8 @@ Hanoi Metro AI Agent - Command Line Interface.
   python -m src.cli list [--loai CV QĐ] [--from 2024] [--to 2024] [--keyword "..."]
   python -m src.cli eval data/eval/questions.jsonl      Đánh giá thu nhỏ C1 / C2 / C4
   python -m src.cli mine-abbrev                         Khai thác ứng viên viết tắt để duyệt
+  python -m src.cli chan-doan "câu hỏi" --nguoi EMAIL [--dung SỐ_HIỆU ...] [--tra-loi "..."] [--luu]
+                                                        Chẩn đoán câu trả lời không đạt (src/eval/diagnose.py)
 """
 
 import argparse
@@ -82,6 +84,14 @@ def main(argv=None) -> int:
     s.add_argument("questions", type=Path)
 
     sub.add_parser("mine-abbrev")
+
+    s = sub.add_parser("chan-doan", help="chẩn đoán một câu hỏi được trả lời không đạt (không gọi LLM)")
+    s.add_argument("query", help="câu hỏi người dùng đã gõ")
+    s.add_argument("--nguoi", default="", help="email người hỏi: chạy lại với đúng quyền của người đó")
+    s.add_argument("--dung", nargs="*", default=[], help="số hiệu hoặc doc_id của văn bản lẽ ra phải dùng")
+    s.add_argument("--tra-loi", dest="tra_loi", default=None, help="câu trả lời người dùng đã nhận (để kiểm tra trích dẫn)")
+    s.add_argument("--luu", action="store_true", help="thêm câu này vào bộ câu hỏi đo (cần --dung)")
+    s.add_argument("--bo-cau-hoi", dest="bo_cau_hoi", type=Path, default=Path("data/eval/cau_hoi_chan_doan.jsonl"))
     args = p.parse_args(argv)
     rt = build_runtime()
 
@@ -152,7 +162,35 @@ def main(argv=None) -> int:
             if abbr.upper() not in known:
                 print(json.dumps({"abbr": abbr, "expansions": [full], "domain": "", "approved": False, "count": n}, ensure_ascii=False))
         return 0
+    if args.cmd == "chan-doan":
+        return _diagnose(rt, args)
     return 1
+
+
+def _diagnose(rt, args) -> int:
+    from datetime import datetime
+    from src.access.policy import load_policy
+    from src.eval.diagnose import diagnose
+    cfg = settings.agent
+    policy_dir = Path(cfg.access_config_dir)
+    policy = load_policy(policy_dir if policy_dir.is_absolute() else settings.project_root / policy_dir, cfg.access_control)
+    if policy.enabled and not args.nguoi:
+        print("Chưa có --nguoi: chạy trên TOÀN kho, bỏ qua kiểm tra quyền của người hỏi.\n")
+        policy = None
+    result = diagnose(args.query, rt.store, rt.engine, policy=policy, email=args.nguoi, clarifier=rt.clarifier,
+                      expected=args.dung, answer=args.tra_loi, budget_tokens=cfg.context_budget_tokens)
+    print(result.report())
+    if args.luu:
+        case = result.as_case(f"cd-{datetime.now():%Y%m%d-%H%M%S}")
+        if case is None:
+            print("\nKhông lưu: cần --dung với văn bản có trong chỉ mục.")
+            return 2
+        path = args.bo_cau_hoi if args.bo_cau_hoi.is_absolute() else settings.project_root / args.bo_cau_hoi
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(case, ensure_ascii=False) + "\n")
+        print(f"\nĐã thêm vào bộ câu hỏi đo: {path} (đo lại: python -m src.cli eval {path})")
+    return 0
 
 
 if __name__ == "__main__":

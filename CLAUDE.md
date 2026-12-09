@@ -19,12 +19,14 @@ Tài liệu chi tiết (đọc khi cần sâu hơn file này):
 
 ```bash
 # luôn dùng python của .venv (python toàn cục thiếu qdrant_client) và bật UTF-8 cho console Windows
-PYTHONIOENCODING=utf-8 .venv/Scripts/python.exe -m pytest            # 241 test: tests/unit/<module>/ theo src/, tests/integration/
+PYTHONIOENCODING=utf-8 .venv/Scripts/python.exe -m pytest            # 247 test: tests/unit/<module>/ theo src/, tests/integration/
 PYTHONIOENCODING=utf-8 .venv/Scripts/python.exe -m pytest tests/unit/map        # một module; tiện ích dùng chung ở tests/conftest.py
 .venv/Scripts/python.exe -m src.gateway.server                         # gateway http://127.0.0.1:8766/v1
 .venv/Scripts/python.exe -m src.map cho-duyet                          # sổ viết tắt chờ duyệt
 .venv/Scripts/python.exe -m src.map duyet-ten <ma> --nguoi <email> [--thuc-the <eid> | --nghia "..."]
 .venv/Scripts/python.exe -m src.map tu-choi-ten <ma> --nguoi <email>
+.venv/Scripts/python.exe -m src.cli chan-doan "<câu hỏi>" --nguoi <email> [--dung <số hiệu>] [--tra-loi "..."] [--luu]
+                                                                       # chẩn đoán câu trả lời không đạt (src/eval/diagnose.py, README 7.5)
 ```
 `start_all.bat` bật Qdrant (Docker), Ollama (bge-m3) và gateway. `start_gateway.bat` tự chạy lại khi gateway dừng; `cai_tu_dong_chay.bat` đăng ký tự chạy khi đăng nhập Windows (README mục 15). Cấu hình nằm trong `.env`, mẫu ở `.env.example`,
 đọc qua `src/config.py`. Đối tượng dùng chung (store, engine, entity_map, clarifier...) dựng trong `src/runtime.py`.

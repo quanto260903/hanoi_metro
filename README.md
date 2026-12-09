@@ -152,6 +152,22 @@ Cấu hình trong `librechat.yaml`:
 - **PostgreSQL** (`KEYWORD_BACKEND=postgres`): cần `pip install "psycopg[binary]" psycopg_pool`, quyền
   `CREATE EXTENSION unaccent, pg_trgm`. Lược đồ tạo tự động theo Mục 5.4.
 
+### 7.5. Chẩn đoán câu trả lời không đạt
+
+Hệ thống không lưu câu hỏi của người dùng. Khi ai đó báo câu trả lời sai/thiếu, xin họ câu hỏi đã gõ (và nếu biết,
+số hiệu văn bản lẽ ra phải dùng), rồi chạy trên máy chủ:
+
+```bash
+python -m src.cli chan-doan "<câu hỏi>" --nguoi <email người hỏi> [--dung <số hiệu> ...] [--tra-loi "<câu đã nhận>"]
+```
+
+Lệnh chạy lại từng bước với đúng quyền của người hỏi (không gọi LLM, không ghi nhật ký) và in **KẾT LUẬN** về bước
+hỏng: người hỏi chưa được dùng hỏi đáp; bị hỏi lại từ lạ; câu bị hiểu nhầm là câu hỏi nhiệm vụ / quan hệ / liệt kê;
+nhánh tìm kiếm lỗi; văn bản ngoài quyền xem; văn bản chưa có trong kho hoặc mới đọc được một phần trang; bản đồ thực thể
+thu hẹp sai; văn bản xếp hạng thấp hoặc câu hỏi dùng chữ khác văn bản; LLM có đoạn đúng mà không dùng.
+Thêm `--luu` (cần `--dung`) để đưa câu vào `data/eval/cau_hoi_chan_doan.jsonl`; sau mỗi lần sửa, đo lại cả bộ bằng
+`python -m src.cli eval data/eval/cau_hoi_chan_doan.jsonl`. Không có `--nguoi` thì chạy trên toàn kho, bỏ qua bước quyền.
+
 ---
 
 ## 8. Phương Án 3: LLM & VLM Qua API, Dịch Vụ Hỏi Đáp 1 Lượt
