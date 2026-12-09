@@ -73,7 +73,7 @@ def allocate(sizes: Dict[str, int], n: int, minimum: int) -> Dict[str, int]:
 
 
 def run_page(parser: CloudVLMParser, root: Path, s: Sample) -> Dict:
-    pdf = fitz.open(root / s.path)
+    pdf = fitz.open(root / s.path.replace("\\", "/"))
     try:
         res = parser.parse_page(pdf[s.page], s.page + 1, s.md5)
     finally:
@@ -87,7 +87,7 @@ def run_page(parser: CloudVLMParser, root: Path, s: Sample) -> Dict:
 
 
 def render_preview(root: Path, s: Sample, dpi: int = 90) -> str:
-    pdf = fitz.open(root / s.path)
+    pdf = fitz.open(root / s.path.replace("\\", "/"))
     try:
         return base64.b64encode(pdf[s.page].get_pixmap(dpi=dpi, alpha=False).tobytes("jpeg", jpg_quality=70)).decode()
     finally:

@@ -228,6 +228,10 @@ class Corpus:
         self.ocr_via = ocr_via
         self._ocr = None
 
+    def _file(self, rel: str) -> Path:
+        """Đường dẫn trong manifest ghi kiểu Windows (`CV\\a.pdf`); đổi `\\` → `/` để mở được cả trên Linux."""
+        return self.root / rel.replace("\\", "/")
+
     def is_api_route(self, route: str) -> bool:
         return route == "VLM" or (route == "STANDARD_OCR" and self.ocr_via == "vlm")
 
@@ -254,7 +258,7 @@ class Corpus:
                     if p not in done and not self.is_api_route(r)]
             if not todo:
                 return 0
-            doc = fitz.open(self.root / plan.path)
+            doc = fitz.open(self._file(plan.path))
             try:
                 for p, route in todo:
                     if stop.is_set():
@@ -335,7 +339,7 @@ class Corpus:
         def work(plan: FilePlan, p: int) -> None:
             if stop.is_set():
                 return
-            doc = fitz.open(self.root / plan.path)
+            doc = fitz.open(self._file(plan.path))
             try:
                 self.parser.parse_page(doc[p], p + 1, plan.md5)
             finally:
@@ -377,7 +381,7 @@ class Corpus:
             with open(path, "w", encoding="utf-8") as f:
                 for plan, p in chunk:
                     self.parser.blocklist.assert_allowed([plan.md5])     # kiểm tra lại ngay trước khi gửi
-                    doc = fitz.open(self.root / plan.path)
+                    doc = fitz.open(self._file(plan.path))
                     try:
                         body = self.parser.request_body(doc[p], p + 1)
                     finally:
@@ -485,7 +489,7 @@ class Corpus:
             "---",
             f"title: {json.dumps(Path(name).stem, ensure_ascii=False)}",
             f"source_file: {json.dumps(name, ensure_ascii=False)}",
-            f"source_path: {json.dumps((self.root / plan.path).as_posix(), ensure_ascii=False)}",
+            f"source_path: {json.dumps(self._file(plan.path).as_posix(), ensure_ascii=False)}",
             f"md5_hash: \"{plan.md5}\"",
             f"total_pages: {plan.total_pages}",
             f"processed_at: \"{datetime.now().isoformat(timespec='seconds')}\"",
