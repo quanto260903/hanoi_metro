@@ -72,23 +72,32 @@ def parse_task_question(text: str, resolve_units, today: Optional[date] = None) 
     q.due = "qua_han" if _RX_OVERDUE.search(f) else ("sap_den_han" if _RX_SOON.search(f) else "")
     if q.due and not _RX_MONTH.search(f) and not _RX_YEAR.search(f):
         return q                       # "việc nào quá hạn": tính theo hạn so với hôm nay, không giới hạn tháng
-    m = _RX_MONTH.search(f)
-    rel = _RX_MONTH_REL.search(f)
-    if m and 1 <= int(m.group(1)) <= 12:
+    # lấy mốc thời gian nhắc SAU CÙNG: câu nối tiếp ngắn ("còn tháng 9 thì sao?") được ghép sau câu trước
+    # (gateway.search_query_for), nên mốc mới nhất nằm cuối chuỗi
+    m = _last(_RX_MONTH, f, lambda x: 1 <= int(x.group(1)) <= 12)
+    rel = _last(_RX_MONTH_REL, f)
+    if m and rel and rel.start() > m.start():
+        m = None
+    if m:
         q.month = int(m.group(1))
         if m.group(2):
             q.year = int(m.group(2))
         else:
-            y = _RX_YEAR.search(f)
+            y = _last(_RX_YEAR, f)
             q.year = int(y.group(1)) if y else (today.year if q.month <= today.month else today.year - 1)
             q.year_assumed = not y
     elif rel:
         d = today if rel.group(1) == "nay" else date(today.year - (today.month == 1), (today.month - 2) % 12 + 1, 1)
         q.year, q.month = d.year, d.month
     else:
-        y = _RX_YEAR.search(f)
+        y = _last(_RX_YEAR, f)
         q.year = int(y.group(1)) if y else None
     return q
+
+
+def _last(rx: "re.Pattern", text: str, ok=lambda _m: True) -> "Optional[re.Match]":
+    found = [m for m in rx.finditer(text) if ok(m)]
+    return found[-1] if found else None
 
 
 def unit_resolver(entity_map) -> callable:

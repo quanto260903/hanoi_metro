@@ -18,6 +18,18 @@ def test_parse_direction_and_kind():
     assert parse_relation_question("Văn bản nào thay thế quy chế cũ?") is None           # không có số hiệu
 
 
+def test_follow_up_puts_previous_code_in_place_of_pronoun():
+    from src.agent.relations import with_code
+    code = "10/QĐ-ĐSHN"
+    assert with_code("nó trả lời văn bản nào?", code) == "10/QĐ-ĐSHN trả lời văn bản nào?"
+    assert with_code("Quyết định đó bị bãi bỏ chưa?", code) == "10/QĐ-ĐSHN bị bãi bỏ chưa?"
+    assert with_code("còn văn bản nào thay thế?", code) == "còn văn bản nào thay thế 10/QĐ-ĐSHN"
+    r = parse_relation_question(with_code("nó trả lời văn bản nào?", code))
+    assert (r.kinds, r.direction) == (["tra_loi"], "out")                # chiều ra, không lấy "thay thế" của câu trước
+    r = parse_relation_question(with_code("nó còn hiệu lực không?", code))
+    assert r.status and r.direction == "in"
+
+
 def _store(store):
     put(store, ids(1), ["Quyết định về quy trình vận hành."], so_hieu="10/QĐ-ĐSHN", ngay_ban_hanh="2025-03-01", nam=2025,
         trich_yeu="Quy trình vận hành tuyến")

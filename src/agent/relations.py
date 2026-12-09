@@ -68,6 +68,16 @@ def parse_relation_question(text: str) -> Optional[RelationQuery]:
     return RelationQuery(code, kinds, direction, status)
 
 
+_RX_PRONOUN = re.compile(r"(?i)\b(nó|(?:văn bản|quyết định|công văn|thông báo|thông tư|nghị định)\s+(?:đó|này|trên|ấy))\b")
+
+
+def with_code(follow_up: str, code: str) -> str:
+    """Lượt nối tiếp không nhắc lại số hiệu ("nó trả lời văn bản nào?") → đặt số hiệu của câu trước vào chỗ đại từ;
+    không có đại từ thì đặt cuối câu ("còn văn bản nào thay thế?" → "... thay thế <số hiệu>")."""
+    text, n = _RX_PRONOUN.subn(code, follow_up, count=1)
+    return text if n else f"{follow_up.rstrip(' ?.!')} {code}"
+
+
 _RX_PROPOSAL = re.compile(r"\b(du thao|gop y|gopy|y kien|to trinh|ttr|de nghi|de xuat|bang so sanh|tong hop y kien|sua lan|"
                           r"tiep thu|giai trinh|thuyet minh|mau so|bieu mau)\b")
 

@@ -34,6 +34,11 @@ def test_detects_task_questions_and_time():
     # hỏi VĂN BẢN về chủ đề giao việc → tìm văn bản như thường; có chữ "nhiệm vụ" thì vẫn là câu hỏi nhiệm vụ
     assert parse_task_question("Văn bản của XN2A về phân công công việc trong phòng", _units, TODAY) is None
     assert parse_task_question("Văn bản giao nhiệm vụ cho XN2A tháng 10", _units, TODAY).period == "2026-10"
+    # câu nối tiếp được ghép sau câu trước: mốc thời gian nhắc sau cùng thắng
+    follow = "Nhiệm vụ được giao cho XN2A tháng 10/2026 là gì {}"
+    assert parse_task_question(follow.format("còn tháng 9/2026 thì sao?"), _units, TODAY).period == "2026-09"
+    assert parse_task_question(follow.format("còn tháng này?"), _units, TODAY).period == "2026-12"
+    assert parse_task_question("nhiệm vụ được giao năm 2025 còn năm 2026?", _units, TODAY).period == "2026"
 
 
 def _tasks_store(store):

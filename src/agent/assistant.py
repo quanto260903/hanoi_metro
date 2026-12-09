@@ -268,12 +268,20 @@ class DocumentAssistant:
         return Answer(format_listing(docs, total))
 
     # ------------------------------------------------------------------ nhiệm vụ được giao (src/agent/tasks.py)
-    def task_query(self, question: str):
-        """Câu hỏi "nhiệm vụ được giao cho <phòng> <tháng/năm>" → TaskQuery; loại câu khác hoặc kho không hỗ trợ → None."""
+    def task_query(self, question: str, follow_up: str = ""):
+        """Câu hỏi "nhiệm vụ được giao cho <phòng> <tháng/năm>" → TaskQuery; loại câu khác hoặc kho không hỗ trợ → None.
+        follow_up: lượt nối tiếp ngắn đã được ghép vào cuối `question` ("còn Văn phòng thì sao?"). Phòng nêu trong đó
+        THAY phòng của câu trước, không cộng thêm; không nêu phòng thì giữ phòng cũ."""
         if not hasattr(self.store, "tasks_query"):
             return None
         from src.agent.tasks import parse_task_question, unit_resolver
-        return parse_task_question(question, unit_resolver(getattr(self.engine, "entity_map", None)))
+        resolve = unit_resolver(getattr(self.engine, "entity_map", None))
+        q = parse_task_question(question, resolve)
+        if q is not None and follow_up:
+            units = list(dict.fromkeys(resolve(follow_up)))
+            if units:
+                q.units = units
+        return q
 
     def plan_tasks(self, q, filters: Optional[Filters] = None, limit: int = 60) -> "Plan":
         """Liệt kê nhiệm vụ từ bảng doc_tasks theo phòng + thời gian (có lọc quyền), không gọi LLM."""
@@ -307,11 +315,16 @@ class DocumentAssistant:
         return Plan(direct=text, extra_doc_ids=list(sources))
 
     # ------------------------------------------------------------------ quan hệ văn bản (src/agent/relations.py)
-    def relation_query(self, question: str):
+    def relation_query(self, question: str, follow_up: str = ""):
+        """follow_up: lượt nối tiếp ngắn đã ghép vào cuối `question`. Số hiệu lấy từ câu trước; loại quan hệ và chiều
+        lấy từ riêng lượt nối tiếp nếu nó tự nêu ("còn văn bản nào thay thế nó?"), không cộng dồn với câu trước."""
         if not (hasattr(self.store, "doc_relations") and hasattr(self.store, "relations_to")):
             return None
-        from src.agent.relations import parse_relation_question
-        return parse_relation_question(question)
+        from src.agent.relations import parse_relation_question, with_code
+        q = parse_relation_question(question)
+        if q is not None and follow_up:
+            q = parse_relation_question(with_code(follow_up, q.code)) or q
+        return q
 
     def plan_relations(self, q, filters: Optional[Filters] = None) -> "Plan":
         """Bảng quan hệ của văn bản có số hiệu q.code (đi ra / đi vào), lọc quyền xem, không gọi LLM."""
@@ -438,10 +451,11 @@ class DocumentAssistant:
     # ------------------------------------------------------------------ hỏi đáp
     def plan_ask(self, question: str, filters: Optional[Filters] = None, history: str = "",
                  search_query: Optional[str] = None) -> "Plan":
-        task_q = self.task_query(search_query or question)
+        follow_up = question if search_query and search_query != question else ""
+        task_q = self.task_query(search_query or question, follow_up)
         if task_q is not None:
             return self.plan_tasks(task_q, filters)
-        rel_q = self.relation_query(search_query or question)
+        rel_q = self.relation_query(search_query or question, follow_up)
         if rel_q is not None:
             return self.plan_relations(rel_q, filters)
         res = self.engine.search(search_query or question, filters)
