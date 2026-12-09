@@ -90,6 +90,13 @@ def test_short_follow_up_reuses_previous_question_for_search():
     turns = [Turn("user", "Thiết bị nào tại DC Duy Tân bị hỏng?"), Turn("assistant", "Cisco Switch [1]."), Turn("user", "còn thiết bị nào khác?")]
     assert search_query_for(turns).startswith("Thiết bị nào tại DC Duy Tân bị hỏng?")
     assert search_query_for([Turn("user", "Tờ trình 485/TT-KHDA")]) == "Tờ trình 485/TT-KHDA"
+    # câu dài nhưng có đại từ chỉ văn bản trước → vẫn ghép; câu dài không đại từ, hoặc tự nêu số hiệu → không ghép
+    prev = [Turn("user", "Văn bản nào thay thế 10/QĐ-ĐSHN?"), Turn("assistant", "Bảng quan hệ.")]
+    long_ref = "vậy thì quyết định đó căn cứ vào những văn bản nào vậy?"
+    assert search_query_for(prev + [Turn("user", long_ref)]).startswith("Văn bản nào thay thế 10/QĐ-ĐSHN?")
+    new_topic = "cho tôi danh sách biên bản kiểm tra thiết bị tại depot Phú Lương năm 2026"
+    assert search_query_for(prev + [Turn("user", new_topic)]) == new_topic
+    assert search_query_for(prev + [Turn("user", "nó và 20/QĐ-ĐSHN khác nhau thế nào?")]).startswith("nó")
 
 
 def test_help_message_without_llm(indexed_store):

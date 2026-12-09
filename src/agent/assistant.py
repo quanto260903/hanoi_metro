@@ -320,10 +320,10 @@ class DocumentAssistant:
         lấy từ riêng lượt nối tiếp nếu nó tự nêu ("còn văn bản nào thay thế nó?"), không cộng dồn với câu trước."""
         if not (hasattr(self.store, "doc_relations") and hasattr(self.store, "relations_to")):
             return None
-        from src.agent.relations import parse_relation_question, with_code
+        from src.agent.relations import guidance_query, parse_relation_question, with_code
         q = parse_relation_question(question)
         if q is not None and follow_up:
-            q = parse_relation_question(with_code(follow_up, q.code)) or q
+            q = parse_relation_question(with_code(follow_up, q.code)) or guidance_query(q.code, follow_up) or q
         return q
 
     def plan_relations(self, q, filters: Optional[Filters] = None) -> "Plan":
@@ -401,6 +401,9 @@ class DocumentAssistant:
             parts.append(f"Không tìm thấy quan hệ ({want}) nào được ghi trong các văn bản bạn được xem.")
         if sources:
             parts.append(sources_block(list(sources.values()), linker=self.linker))
+        if q.guidance:
+            from src.agent.relations import GUIDANCE_NOTE
+            parts.append(f"> {GUIDANCE_NOTE}")
         parts.append("> Quan hệ được trích tự động từ nội dung văn bản khi văn bản ghi rõ số hiệu (\"căn cứ…\", \"thay thế "
                      "Quyết định số…\"); văn bản ghi không theo mẫu có thể bị sót. Mở văn bản gốc để kiểm tra.")
         return Plan(direct="\n\n".join(parts), extra_doc_ids=list(sources))

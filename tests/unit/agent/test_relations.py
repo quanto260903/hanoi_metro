@@ -30,6 +30,14 @@ def test_follow_up_puts_previous_code_in_place_of_pronoun():
     assert r.status and r.direction == "in"
 
 
+def test_guidance_follow_up_maps_to_citing_documents():
+    from src.agent.relations import guidance_query
+    g = guidance_query("10/QĐ-ĐSHN", "có văn bản nào hướng dẫn nó không?")
+    assert (g.kinds, g.direction, g.guidance) == (["can_cu", "lien_quan"], "in", True)
+    assert guidance_query("10/QĐ-ĐSHN", "còn văn bản nào khác?") is None
+    assert parse_relation_question("Văn bản nào hướng dẫn 10/QĐ-ĐSHN?") is None     # câu độc lập: tìm kiếm thường
+
+
 def _store(store):
     put(store, ids(1), ["Quyết định về quy trình vận hành."], so_hieu="10/QĐ-ĐSHN", ngay_ban_hanh="2025-03-01", nam=2025,
         trich_yeu="Quy trình vận hành tuyến")

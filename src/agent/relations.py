@@ -40,6 +40,7 @@ class RelationQuery:
     kinds: List[str] = field(default_factory=list)          # rỗng = mọi loại
     direction: str = "both"                                 # out | in | both
     status: bool = False                                    # hỏi còn hiệu lực không
+    guidance: bool = False                                  # hỏi "văn bản hướng dẫn X": không có loại riêng, xem guidance_query
 
 
 def parse_relation_question(text: str) -> Optional[RelationQuery]:
@@ -68,14 +69,29 @@ def parse_relation_question(text: str) -> Optional[RelationQuery]:
     return RelationQuery(code, kinds, direction, status)
 
 
-_RX_PRONOUN = re.compile(r"(?i)\b(nó|(?:văn bản|quyết định|công văn|thông báo|thông tư|nghị định)\s+(?:đó|này|trên|ấy))\b")
+REFERS_BACK = re.compile(r"(?i)\b(nó|(?:văn bản|quyết định|công văn|thông báo|thông tư|nghị định)\s+(?:đó|này|trên|ấy))\b")
 
 
 def with_code(follow_up: str, code: str) -> str:
     """Lượt nối tiếp không nhắc lại số hiệu ("nó trả lời văn bản nào?") → đặt số hiệu của câu trước vào chỗ đại từ;
     không có đại từ thì đặt cuối câu ("còn văn bản nào thay thế?" → "... thay thế <số hiệu>")."""
-    text, n = _RX_PRONOUN.subn(code, follow_up, count=1)
+    text, n = REFERS_BACK.subn(code, follow_up, count=1)
     return text if n else f"{follow_up.rstrip(' ?.!')} {code}"
+
+
+_RX_GUIDANCE = re.compile(r"\bhuong dan\b")
+GUIDANCE_NOTE = ("Hệ thống chưa phân biệt riêng quan hệ \"hướng dẫn\" (trong kho, chữ \"hướng dẫn\" đi kèm số hiệu thường là "
+                 "căn cứ hoặc liệt kê, khó xác định văn bản nào hướng dẫn văn bản nào). Đây là các văn bản căn cứ vào hoặc "
+                 "nhắc tới văn bản được hỏi; mở từng văn bản để xem văn bản nào hướng dẫn thi hành.")
+
+
+def guidance_query(code: str, follow_up: str) -> Optional[RelationQuery]:
+    """Lượt nối tiếp "có văn bản nào hướng dẫn nó không?": không có loại quan hệ "hướng dẫn" trong bảng, nên trả các văn
+    bản căn cứ vào / dẫn chiếu tới văn bản đó (kèm GUIDANCE_NOTE), thay vì dùng lại loại quan hệ của câu trước.
+    Câu hỏi độc lập có chữ "hướng dẫn" vẫn đi đường tìm kiếm thường (LLM đọc nội dung)."""
+    if not _RX_GUIDANCE.search(fold(follow_up)):
+        return None
+    return RelationQuery(code, ["can_cu", "lien_quan"], "in", guidance=True)
 
 
 _RX_PROPOSAL = re.compile(r"\b(du thao|gop y|gopy|y kien|to trinh|ttr|de nghi|de xuat|bang so sanh|tong hop y kien|sua lan|"

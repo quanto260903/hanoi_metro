@@ -37,6 +37,7 @@ from src.access.policy import AccessPolicy, PolicySource, Principal
 from src.access.registration import CHO_DUYET, COMMANDS, Registrations, handle_command, status_text
 from src.agent.assistant import DocumentAssistant, Plan
 from src.agent.errors import user_message
+from src.agent.relations import REFERS_BACK
 from src.config import settings
 from src.files.attachments import PDF, Message, parse_messages, read_pages, secret_reason, split_kinds
 from src.files.scan import ScanReader, ScanRefused, scan_pages, vlm_factory
@@ -93,10 +94,12 @@ def history_text(turns: List[Turn], max_chars: int = 1500) -> str:
 
 
 def search_query_for(turns: List[Turn]) -> str:
-    """Câu hỏi ngắn kiểu "còn thiết bị nào khác?" được ghép với câu hỏi trước để tìm đúng tài liệu."""
+    """Câu hỏi ngắn kiểu "còn thiết bị nào khác?", hoặc câu có đại từ chỉ văn bản trước ("nó", "quyết định đó"…) dù dài,
+    được ghép với câu hỏi trước để tìm đúng tài liệu. Câu tự nêu số hiệu thì không ghép."""
     current = turns[-1].text
     previous = [t.text for t in turns[:-1] if t.role == "user"]
-    if previous and len(current.split()) < 8 and not extract_codes(current):
+    refers_back = len(current.split()) < 8 or bool(REFERS_BACK.search(current))
+    if previous and refers_back and not extract_codes(current):
         return f"{previous[-1]} {current}"
     return current
 

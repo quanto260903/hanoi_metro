@@ -52,8 +52,13 @@ def kho(store, catalog):
     store.set_doc_relations(ids(11), [DocRelation("can_cu", "15/2023/NĐ-CP", "", 1)], NGUON_LUAT)
     store.set_doc_relations(ids(12), [DocRelation("thay_the", "10/QĐ-ĐSHN", ids(11), 1)], NGUON_LUAT)
     store.set_doc_relations(ids(13), [DocRelation("thay_the", "10/QĐ-ĐSHN", ids(11), 1)], NGUON_LUAT)
+    put(store, ids(14), ["Hướng dẫn thực hiện Quyết định số 10/QĐ-ĐSHN."], so_hieu="5/HD-ĐSHN", ngay_ban_hanh="2025-04-01", nam=2025)
+    put(store, ids(15), ["Căn cứ Quyết định số 10/QĐ-ĐSHN, Ban Giám đốc…"], so_hieu="7/TB-BGD", ngay_ban_hanh="2025-05-01", nam=2025)
+    store.set_doc_relations(ids(14), [DocRelation("lien_quan", "10/QĐ-ĐSHN", ids(11), None)], NGUON_LUAT)
+    store.set_doc_relations(ids(15), [DocRelation("can_cu", "10/QĐ-ĐSHN", ids(11), 1)], NGUON_LUAT)
 
-    labels = {1: ["KHDA"], 2: ["KHDA", "VP"], 3: ["XN2"], 4: ["BGD"], 5: ["VP"], 11: ["KHDA", "VP"], 12: ["KHDA", "VP"], 13: ["BGD"]}
+    labels = {1: ["KHDA"], 2: ["KHDA", "VP"], 3: ["XN2"], 4: ["BGD"], 5: ["VP"], 11: ["KHDA", "VP"], 12: ["KHDA", "VP"], 13: ["BGD"],
+              14: ["KHDA"], 15: ["BGD"]}
     for n, phong in labels.items():
         store.set_access_labels(ids(n), phong)
     build_map(store, store.list_documents(Filters(max_muc_mat=9))[0], catalog)
@@ -163,7 +168,7 @@ def test_follow_up_relation_question_switches_to_the_new_relation(gateway):
 @pytest.mark.parametrize("first, follow_up, expect, absent", [
     ("Căn cứ ban hành 10/QĐ-ĐSHN là gì?", "còn văn bản nào thay thế nó?", ["bị thay thế bởi", "20/QĐ-ĐSHN"], ["15/2023/NĐ-CP"]),
     ("Căn cứ ban hành 10/QĐ-ĐSHN là gì?", "nó còn hiệu lực không?", ["bị thay thế bởi", "20/QĐ-ĐSHN"], ["15/2023/NĐ-CP"]),
-    (REL_Q, "quyết định đó căn cứ vào đâu?", ["15/2023/NĐ-CP"], ["20/QĐ-ĐSHN"]),
+    (REL_Q, "quyết định đó căn cứ vào văn bản nào?", ["15/2023/NĐ-CP"], ["20/QĐ-ĐSHN"]),    # 8 chữ, có đại từ
 ])
 def test_follow_up_relation_question_does_not_inherit_previous_relation(gateway, first, follow_up, expect, absent):
     """Loại quan hệ và chiều lấy từ riêng lượt nối tiếp, không cộng dồn với câu trước; số hiệu lấy từ câu trước."""
@@ -173,6 +178,29 @@ def test_follow_up_relation_question_does_not_inherit_previous_relation(gateway,
     assert all(x in text for x in expect), text
     assert not any(x in text for x in absent), text
     assert llm.calls == []
+
+
+def test_follow_up_guidance_question_lists_citing_documents_with_note(gateway):
+    """Không có loại quan hệ "hướng dẫn": lượt nối tiếp hỏi hướng dẫn → văn bản căn cứ / dẫn chiếu tới X, kèm ghi chú;
+    không được dùng lại loại "thay thế" của câu trước."""
+    client, llm, _ = gateway
+    prev = _chat(client, ("user", REL_Q))
+    text = _chat(client, ("user", REL_Q), ("assistant", prev), ("user", "có văn bản nào hướng dẫn nó không?"))
+    assert "5/HD-ĐSHN" in text and "được dẫn chiếu trong" in text
+    assert "chưa phân biệt riêng quan hệ" in text
+    assert "bị thay thế bởi" not in text and "20/QĐ-ĐSHN" not in text
+    assert "7/TB-BGD" not in text                          # văn bản căn cứ chỉ Ban Giám đốc được xem: không lộ
+    assert llm.calls == []
+    lead = _chat(client, ("user", REL_Q), ("assistant", prev), ("user", "có văn bản nào hướng dẫn nó không?"),
+                 email="gd@dshn.vn")
+    assert "7/TB-BGD" in lead and "được làm căn cứ cho" in lead
+
+
+def test_standalone_guidance_question_goes_to_normal_search(gateway):
+    """Câu hỏi độc lập "văn bản nào hướng dẫn X" không trả bảng quan hệ: tìm đoạn văn, LLM đọc nội dung."""
+    client, llm, _ = gateway
+    text = _chat(client, ("user", "Văn bản nào hướng dẫn Quyết định 10/QĐ-ĐSHN?"))
+    assert "Quan hệ của văn bản" not in text and len(llm.calls) == 1
 
 
 def test_relation_question_hides_documents_outside_user_access(gateway):
