@@ -9,7 +9,7 @@ cùng một bộ lọc quyền ở cả hai prefetch.
 import functools
 import logging
 import uuid
-from typing import List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, Set
 
 from qdrant_client import QdrantClient, models
 
@@ -155,6 +155,20 @@ class QdrantBranch:
             collection_name=self.collection, payload={"phong": list(phong)},
             points=models.Filter(must=[models.FieldCondition(key="doc_id", match=models.MatchValue(value=doc_id))]),
         )
+
+    def access_payloads(self) -> Dict[str, Set[str]]:
+        """doc_id → các nhãn phòng đang chép trong payload (hợp của mọi đoạn): để so với bảng nhãn trong kho."""
+        out: Dict[str, Set[str]] = {}
+        if not self.client.collection_exists(self.collection):
+            return out
+        offset = None
+        while True:
+            points, offset = self.client.scroll(self.collection, limit=5000, offset=offset,
+                                                with_payload=["doc_id", "phong"], with_vectors=False)
+            for p in points:
+                out.setdefault(p.payload.get("doc_id"), set()).update(p.payload.get("phong") or [])
+            if offset is None:
+                return out
 
     def set_doc_payload(self, doc_id: str, payload: dict) -> None:
         """Ghi trường lọc bổ sung (huong_vb, trang_thai_hieu_luc) cho mọi đoạn của văn bản; không tạo lại vector."""

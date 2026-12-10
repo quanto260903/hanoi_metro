@@ -30,3 +30,74 @@ def test_same_query_text_is_encoded_once():
     assert emb.calls == 1
     branch.search(ParsedQuery(text="câu khác"), Filters(), 5)
     assert emb.calls == 2
+
+
+# ---------------------------------------------------------------- bộ lọc quyền trên Qdrant (nhánh vector)
+import pytest
+
+from conftest import ids, put
+from src.access.labels import cmd_sync_vector
+from src.retrieval.engine import SearchEngine
+from src.store.base import AccessScope
+from src.text.abbrev import AbbreviationDictionary
+
+
+class _FixedEmbedder:
+    """Mọi đoạn và câu hỏi cùng một vector: kết quả chỉ còn phụ thuộc bộ lọc, đúng thứ cần kiểm."""
+    dimension = 4
+
+    def encode(self, texts):
+        return [[0.5, 0.5, 0.5, 0.5] for _ in texts], [models.SparseVector(indices=[1], values=[1.0]) for _ in texts]
+
+    def encode_query(self, text):
+        return [0.5, 0.5, 0.5, 0.5], models.SparseVector(indices=[1], values=[1.0])
+
+
+LABELS = {1: ["KHDA"], 2: ["KHDA", "VP"], 3: ["BGD"], 4: []}      # 4: chưa gán nhãn
+
+
+@pytest.fixture
+def qdrant(store):
+    branch = QdrantBranch(QdrantClient(location=":memory:"), _FixedEmbedder(), "thu")
+    for n, phong in LABELS.items():
+        doc = put(store, ids(n), [f"Văn bản thử số {n} về bảo dưỡng thang cuốn."], muc_mat=1 if n == 2 else 0)
+        store.set_access_labels(ids(n), phong)
+        branch.index(doc, store.get_document_chunks(ids(n)), phong)
+    return branch
+
+
+def _docs(branch, store, f):
+    chunks = store.get_chunks([cid for cid, _ in branch.search(ParsedQuery(text="thang cuốn"), f, 20)])
+    return {c.doc_id for c in chunks.values()}
+
+
+def test_qdrant_filter_by_department_grant_and_secrecy(qdrant, store):
+    everything = Filters(max_muc_mat=9)
+    assert _docs(qdrant, store, everything) == {ids(1), ids(2), ids(3), ids(4)}
+    khda = Filters(max_muc_mat=9, access=AccessScope(frozenset({"KHDA"})))
+    assert _docs(qdrant, store, khda) == {ids(1), ids(2)}                  # văn bản chưa gán nhãn bị chặn
+    granted = Filters(max_muc_mat=9, access=AccessScope(frozenset({"VP"}), frozenset({ids(3)})))
+    assert _docs(qdrant, store, granted) == {ids(2), ids(3)}               # cấp riêng theo doc_id
+    assert _docs(qdrant, store, Filters(max_muc_mat=9, access=AccessScope())) == set(), "phạm vi rỗng: không thấy gì"
+    assert ids(2) not in _docs(qdrant, store, Filters(max_muc_mat=0, access=AccessScope(frozenset({"KHDA"}))))
+
+
+def test_search_rechecks_store_labels_when_qdrant_payload_is_stale(qdrant, store):
+    """Nhãn đổi trong kho mà payload Qdrant chưa đồng bộ (sự cố 09/12/2026): kết quả vector vẫn phải theo nhãn kho."""
+    store.set_access_labels(ids(1), ["BGD"])                              # thu quyền KHDA, Qdrant vẫn ghi KHDA
+    engine = SearchEngine(store, [qdrant], AbbreviationDictionary([]))
+    khda = Filters(max_muc_mat=9, access=AccessScope(frozenset({"KHDA"})))
+    assert ids(1) in _docs(qdrant, store, khda), "điều kiện thử: payload Qdrant đang cũ"
+    found = {ev.doc.doc_id for ev in engine.search("thang cuốn", khda).evidence}
+    assert ids(1) not in found and ids(2) in found
+
+
+def test_sync_vector_reports_then_repairs_stale_payloads(qdrant, store):
+    store.set_access_labels(ids(1), ["BGD"])                              # cho thêm phòng (KHDA) trong Qdrant
+    store.set_access_labels(ids(4), ["VP"])                               # thiếu phòng trong Qdrant
+    dry = cmd_sync_vector(store, qdrant)
+    assert (dry["cho_them_phong"], dry["thieu_phong"], dry.get("da_ghi", 0)) == (1, 1, 0)
+    assert qdrant.access_payloads()[ids(1)] == {"KHDA"}, "chạy thử không được ghi"
+    done = cmd_sync_vector(store, qdrant, apply=True)
+    assert done["da_ghi"] == 2 and qdrant.access_payloads()[ids(1)] == {"BGD"}
+    assert cmd_sync_vector(store, qdrant)["khop"] == len(LABELS)

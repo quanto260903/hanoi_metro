@@ -283,7 +283,7 @@ class SearchEngine:
         fused = rrf_fuse(results, self.cfg.rrf_k, self.cfg.weights)
         pool_ids = [cid for cid, _, _ in fused[: self.cfg.rerank_top * 3]]
         chunks = self.store.get_chunks(pool_ids)
-        docs = self.store.get_documents(list({c.doc_id for c in chunks.values()}))
+        docs = self._permitted(self.store.get_documents(list({c.doc_id for c in chunks.values()})), f)
 
         candidates = self._diversify(fused, chunks, docs, q)
         if q.codes:
@@ -291,6 +291,16 @@ class SearchEngine:
             if owners:
                 candidates = sorted(owners + candidates, key=lambda ev: self._code_tier(ev, q.codes))
         return candidates[:k], degraded
+
+    def _permitted(self, docs: Dict[str, DocRecord], f: Filters) -> Dict[str, DocRecord]:
+        """Kiểm lại quyền và mức mật theo KHO (nguồn sự thật) cho kết quả mọi nhánh. Nhánh vector lọc theo nhãn chép
+        sang payload Qdrant; nếu bản chép đó cũ (áp nhãn mà không đồng bộ Qdrant, 09/12/2026: 198 văn bản lệch kiểu
+        cho thêm phòng), không có lớp này thì người hỏi thấy văn bản đã bị thu quyền."""
+        docs = {d: doc for d, doc in docs.items() if doc.muc_mat <= f.max_muc_mat}
+        if f.access is None or not docs:
+            return docs
+        labels = self.store.access_labels(list(docs))
+        return {d: doc for d, doc in docs.items() if access_allows(f.access, d, labels.get(d, []))}
 
     def _diversify(self, fused, chunks: Dict[str, Chunk], docs: Dict[str, DocRecord], q: ParsedQuery) -> List[Evidence]:
         evidence = [

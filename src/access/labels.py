@@ -9,6 +9,7 @@ thẳng từ gợi ý; cột phong_duyet do người duyệt điền mới có h
   python -m src.access.labels thong-ke
   python -m src.access.labels ung-vien --phong VTQLPT [--out data/access/thi_diem_VTQLPT.csv]
   python -m src.access.labels du-thao-chia [--out data/access/du_thao_chia.csv]
+  python -m src.access.labels dong-bo-qdrant [--ghi]     so / sửa nhãn phòng chép trong Qdrant theo kho
 
 Gợi ý theo luật cố định (không gọi API):
   1. Mã đơn vị cuối số hiệu văn bản do Công ty ĐSHN ban hành: 31/TB-ATCL → ATCL
@@ -369,6 +370,24 @@ def cmd_stats(rt) -> Dict[str, int]:
     return dict(c.most_common())
 
 
+def cmd_sync_vector(store, vector, apply: bool = False) -> Dict[str, int]:
+    """So nhãn phòng chép trong payload Qdrant với bảng nhãn trong kho (nguồn sự thật); apply=True thì ghi lại payload
+    các văn bản lệch (chỉ sửa payload, không tạo lại vector). Dùng sau khi nhãn bị đổi thẳng trong kho."""
+    copied = vector.access_payloads()
+    truth = store.access_labels([d for d in copied if d])
+    counts = Counter(van_ban=len(copied))
+    for doc_id, have in copied.items():
+        want = set(truth.get(doc_id, []))
+        if have == want:
+            counts["khop"] += 1
+            continue
+        counts["cho_them_phong" if have - want else "thieu_phong"] += 1
+        if apply:
+            vector.set_access_payload(doc_id, sorted(want))
+            counts["da_ghi"] += 1
+    return dict(counts)
+
+
 def main(argv=None) -> int:
     sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser(description="Gán nhãn phòng ban cho văn bản (phân quyền)")
@@ -384,6 +403,8 @@ def main(argv=None) -> int:
     s.add_argument("--phong", required=True)
     s.add_argument("--out", type=Path, default=None)
     s.add_argument("--diem-toi-thieu", type=int, default=2)
+    s = sub.add_parser("dong-bo-qdrant", help="So nhãn phòng trong Qdrant với kho; --ghi để sửa payload các văn bản lệch")
+    s.add_argument("--ghi", action="store_true")
     args = ap.parse_args(argv)
 
     from src.runtime import build_runtime
@@ -413,6 +434,13 @@ def main(argv=None) -> int:
               f"dòng để trống được bỏ qua; rồi chạy: python -m src.access.labels ap-dung --file {out}")
     elif args.cmd == "ap-dung":
         print("Áp dụng:", cmd_apply(rt, policy, args.file))
+    elif args.cmd == "dong-bo-qdrant":
+        if rt.vector is None:
+            print("Không có nhánh vector (Qdrant) để đồng bộ.")
+            return 1
+        rt.vector.ensure_access_index()
+        res = cmd_sync_vector(rt.store, rt.vector, apply=args.ghi)
+        print(("Đã đồng bộ:" if args.ghi else "Chạy thử (thêm --ghi để sửa):"), res)
     else:
         for k, v in cmd_stats(rt).items():
             print(f"  {k}: {v}")

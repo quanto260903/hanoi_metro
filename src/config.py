@@ -132,6 +132,8 @@ class QdrantConfig(BaseModel):
     host: str = Field(default_factory=lambda: os.getenv("QDRANT_HOST", "127.0.0.1"))
     port: int = Field(default_factory=lambda: int(os.getenv("QDRANT_PORT", "6333")))
     api_key: Optional[str] = Field(default_factory=lambda: os.getenv("QDRANT_API_KEY", "") or None)
+    # tìm kiếm thường < 1 s; lệnh bảo trì (đồng bộ nhãn trên kho lớn, máy chậm) cần dài hơn: đặt riêng khi chạy lệnh đó
+    timeout_seconds: float = Field(default_factory=lambda: float(os.getenv("QDRANT_TIMEOUT_SECONDS", "10")))
 
     @property
     def url(self) -> str:
@@ -456,7 +458,7 @@ class AppSettings:
             host=self.qdrant.host,
             port=self.qdrant.port,
             api_key=self.qdrant.api_key,
-            timeout=10.0,
+            timeout=self.qdrant.timeout_seconds,
         )
 
 
