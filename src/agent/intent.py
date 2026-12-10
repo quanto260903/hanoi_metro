@@ -1,0 +1,106 @@
+"""
+Nhận ra câu chat trong model hỏi đáp là yêu cầu TRA CỨU, TÓM TẮT hay SOẠN THẢO, để người dùng không phải gõ /tomtat, /baocao.
+
+Cách làm: xét NGỮ PHÁP câu yêu cầu, không xét chủ đề.
+- Câu mở đầu (sau lời nhờ "giúp tôi", "hãy", "bạn ơi"…) bằng động từ tóm tắt ("tóm tắt", "nêu ý chính"…), hoặc có vế
+  ", tóm tắt cho tôi" → tóm tắt.
+- Câu mở đầu bằng động từ soạn ("soạn", "viết", "dự thảo"…), hoặc "tôi cần một tờ trình…" → soạn thảo. Động từ nhiều nghĩa
+  ("lập", "làm", "chuẩn bị", "thảo") chỉ tính khi ngay sau là loại văn bản ("lập báo cáo", "làm giúp tôi tờ trình").
+- Còn lại → tra cứu, kể cả câu hỏi có chủ ngữ: "ai soạn tờ trình…", "phòng nào lập báo cáo…".
+
+Vì sao quy tắc mà không so nghĩa như bộ định tuyến phạm vi (src/retrieval/scope.py): đo 10/12/2026, so vector bge-m3 cả câu
+với câu mẫu chỉ đúng 47/59 câu vì chủ đề lấn át động từ ("Tìm tờ trình về chi phí AI" ra soạn thảo). Động từ yêu cầu là tập
+đóng, khác với câu ngoài phạm vi (đủ kiểu nói) nên mới cần so nghĩa ở đó.
+Không chắc → tra cứu: nhầm sang tra cứu vẫn ra câu trả lời có nguồn; nhầm sang soạn thảo sinh văn bản người dùng không cần.
+"""
+
+import re
+import unicodedata
+from dataclasses import dataclass
+
+from src.text.codes import extract_codes
+from src.text.normalize import fold
+
+TRA_CUU, TOM_TAT, SOAN_THAO = "tra_cuu", "tom_tat", "soan_thao"
+
+# lời nhờ / xưng hô đứng trước động từ (dạng đã bỏ dấu): "bạn ơi, giúp tôi", "hãy", "nhờ bạn", "tôi cần", "cho mình"
+# Xưng hô chỉ tính khi có "ơi", dấu phẩy hoặc lời nhờ theo sau: dạng bỏ dấu "ban", "chi" còn là "bản", "chi" ("Bản tóm tắt
+# dự án nằm ở đâu", "Chi phí…").
+_POLITE = (r"(?:(?:(?:ban|anh|chi|em|tro ly)(?: oi|(?=\s*,)|(?= (?:hay|giup|vui long|lam on|xin)\b))|"
+           r"(?<=nho )(?:ban|anh|chi|em|tro ly)|hay|vui long|lam on|"
+           r"xin|nho|giup|giup do|ho|cho|toi|minh|tui|em|can|muon|duoc)(?:\s+|\s*,\s*))*")
+_DOC = (r"(?:mot |1 |cac )?(?:ban |van ban )?(?:du thao )?(?:to trinh|cong van|bao cao|ban tong hop|tong hop|thong bao|"
+        r"ke hoach|quyet dinh|bien ban|de an|phuong an|du toan|giay moi|van ban|thu moi)\b")
+_SUMMARY = (r"(?:doc (?:va |roi )?)?(?:tom tat|tom luoc|tom lai|tom gon|rut gon|diem lai|"
+            r"(?:neu|rut ra|liet ke|cho toi) (?:cac |nhung )?(?:y|diem|noi dung) (?:chinh|quan trong))\b")
+_STRONG_DRAFT = r"(?:soan(?: thao)?|viet(?! tat\b)|du thao)\b"
+_WEAK_DRAFT = r"(?:lap(?! tuc\b)|lam(?! (?:the nao|sao|gi|ro|viec)\b)|chuan bi|thao(?! luan\b))\b"
+
+_SUMMARY_HEAD = re.compile(_POLITE + _SUMMARY)
+_SUMMARY_CLAUSE = re.compile(r"[,.;:]\s*" + _POLITE + _SUMMARY)
+_SUMMARY_NOUN = re.compile(_POLITE + r"(?:mot |1 )?ban tom tat\b")
+_DRAFT_HEAD = re.compile(_POLITE + _STRONG_DRAFT)
+_WEAK_HEAD = re.compile(_POLITE + _WEAK_DRAFT + r"\s+(?:" + _POLITE + r")?" + _DOC)
+_NEED_DOC = re.compile(_POLITE + _DOC)
+_POLITE_ONLY = re.compile(_POLITE)
+# từ để hỏi: câu có động từ soạn mà là câu hỏi ("Cần lập kế hoạch ra sao…", "Dự thảo quy định … cần góp ý những nội dung
+# nào?") → tra cứu. "được không" cuối câu nhờ là lời lịch sự, không phải câu hỏi nên không có ở đây.
+_QUESTION = re.compile(r"\b(?:ra sao|the nao|nao|gi|bao nhieu|o dau|khi nao|tai sao|vi sao|co phai)\b")
+_TOPIC_LEAD = re.compile(r"\s*" + _POLITE + r"(?:" + _DOC + r")?\s*(?:ve viec |ve |v/v )?")
+
+
+@dataclass
+class Intent:
+    kind: str           # tra_cuu | tom_tat | soan_thao
+    rest: str = ""      # phần câu sau động từ yêu cầu (chủ đề cần soạn / văn bản cần tóm tắt); "" nếu không tách được
+
+
+def _aligned(text: str):
+    """Câu gốc (chuẩn hóa khoảng trắng, NFC) và dạng bỏ dấu cùng độ dài để cắt câu gốc theo vị trí khớp trên dạng bỏ dấu."""
+    t = " ".join(unicodedata.normalize("NFC", text).split())
+    f = fold(t)
+    return t, (f if len(f) == len(t) else None)
+
+
+def _after(text: str, folded, end: int) -> str:
+    return text[end:].strip(" ,.:;") if folded is not None else ""
+
+
+def detect(text: str) -> Intent:
+    t, f = _aligned(text)
+    key = f if f is not None else fold(t)
+    head = _SUMMARY_HEAD.match(key)
+    if head is None and _requested(key, "can|muon|cho"):              # "cho tôi bản tóm tắt…"
+        head = _SUMMARY_NOUN.match(key)
+    if head:
+        return Intent(TOM_TAT, _after(t, f, head.end()))
+    clause = _SUMMARY_CLAUSE.search(key)
+    if clause:
+        return Intent(TOM_TAT, t[:clause.start()].strip() if f is not None else "")
+    head = _DRAFT_HEAD.match(key) or _WEAK_HEAD.match(key)
+    # "tôi cần một tờ trình…" là soạn; "cho tôi công văn về…" và "tôi cần công văn 916/…" là tìm
+    if head is None and _requested(key, "can|muon") and not extract_codes(t):
+        head = _NEED_DOC.match(key)
+    if head and not _QUESTION.search(key):
+        return Intent(SOAN_THAO, draft_topic(t))
+    return Intent(TRA_CUU)
+
+
+def _requested(key: str, words: str) -> bool:
+    """Lời nhờ đầu câu có chữ xin ("tôi cần", "muốn", "cho tôi"), để danh từ đứng đầu ("bản tóm tắt", "một tờ trình") được
+    hiểu là thứ được yêu cầu chứ không phải chủ ngữ của câu hỏi ("Bản tóm tắt dự án nằm ở đâu")."""
+    lead = _POLITE_ONLY.match(key).group(0)
+    return bool(re.search(rf"\b(?:{words})\b", lead))
+
+
+def draft_topic(text: str) -> str:
+    """Chủ đề văn bản cần soạn: bỏ lời nhờ, động từ soạn và loại văn bản ở đầu câu.
+    "Soạn cho tôi công văn về việc điều chỉnh giờ chạy tàu" → "điều chỉnh giờ chạy tàu". Không tách được → cả câu."""
+    t, f = _aligned(text)
+    if f is None:
+        return t
+    head = _DRAFT_HEAD.match(f) or re.compile(_POLITE + _WEAK_DRAFT).match(f)
+    start = head.end() if head else 0
+    lead = _TOPIC_LEAD.match(f, start)
+    topic = t[lead.end():].strip(" ,.:;") if lead else ""
+    return topic or t

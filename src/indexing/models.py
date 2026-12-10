@@ -35,6 +35,8 @@ class DocRecord:
     pair_id: str = ""
     muc_mat: int = 0
     cites: List[str] = field(default_factory=list)
+    # trang scan chưa đọc (chờ VLM) khi lập chỉ mục – văn bản "partial" chỉ có phần trang có sẵn chữ
+    pending_pages: int = 0
     chunker_version: str = CHUNKER_VERSION
 
     def to_dict(self) -> Dict[str, Any]:

@@ -154,6 +154,12 @@ class SQLiteStore:
             )
         self._so_hieu_cache = None
 
+    def set_pending_pages(self, pending: Dict[str, int]) -> int:
+        with self._write_lock, self._conn() as c:
+            rows = [(int(n), doc_id) for doc_id, n in pending.items()]
+            c.executemany("UPDATE documents SET meta_json = json_set(meta_json, '$.pending_pages', ?) WHERE doc_id = ?", rows)
+            return c.total_changes
+
     def delete_document(self, doc_id: str) -> None:
         with self._write_lock, self._conn() as c:
             self._delete(c, doc_id)

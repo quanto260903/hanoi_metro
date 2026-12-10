@@ -37,6 +37,7 @@ from src.access.policy import AccessPolicy, PolicySource, Principal
 from src.access.registration import CHO_DUYET, COMMANDS, Registrations, handle_command, status_text
 from src.agent.assistant import DocumentAssistant, Plan
 from src.agent.errors import user_message
+from src.agent.intent import TOM_TAT, TRA_CUU, detect, draft_topic
 from src.agent.prompts import OUT_OF_SCOPE_REPLY
 from src.agent.relations import REFERS_BACK
 from src.config import settings
@@ -46,6 +47,7 @@ from src.files.excel_flow import ExcelFlow
 from src.files.review import ReviewFlow
 from src.files.uploads import FileLinks, UploadStore, media_type as file_media_type
 from src.gateway.documents import DocumentLinks, media_type, parse_path_map
+from src.gateway.summary import CANCELLED, MARKERS as SUMMARY_MARKERS, summary_plan, summary_reply
 from src.map.clarify import MARKER as CLARIFY_MARKER, Clarifier
 from src.store.base import Filters, access_allows
 from src.text.codes import extract_codes
@@ -61,6 +63,7 @@ MODELS = {
 
 HELP = """**Trợ lý tài liệu Hanoi Metro** – cách dùng:
 - Đặt câu hỏi bình thường, ví dụ: *Thiết bị nào tại DC Duy Tân bị hỏng?*
+- Hoặc nhờ trực tiếp: *Tóm tắt công văn 916/CV-VT&QLPT*, *Soạn tờ trình xin kinh phí khảo sát AFC* (không cần gõ lệnh)
 - `/tomtat <số hiệu hoặc mô tả văn bản>` – tóm tắt (thêm *ngắn* hoặc *gạch đầu dòng* để đổi kiểu)
 - `/baocao <chủ đề>` – soạn dự thảo; ghi *tờ trình*, *công văn*, *tổng hợp* để đổi loại; ghi số hiệu để dùng làm căn cứ
 - `/lietke <điều kiện>` – liệt kê đầy đủ, ví dụ: */lietke quyết định năm 2024 về bảo hiểm*
@@ -70,6 +73,8 @@ GREETING_REPLY = ("Xin chào! Mình là trợ lý tra cứu tài liệu nội b�
                   "biên bản, nhiệm vụ được giao… ví dụ: *Nhiệm vụ được giao cho Phòng Kế hoạch – Dự án tháng 10/2026?* "
                   "Gõ `/help` để xem các lệnh.")
 THANKS_REPLY = "Rất vui được hỗ trợ bạn. Cần tra cứu thêm gì bạn cứ hỏi nhé."
+ASK_WHICH_DOCUMENT = ("Bạn muốn tóm tắt văn bản nào? Hãy ghi số hiệu (ví dụ *Tóm tắt công văn 916/CV-VT&QLPT*) "
+                      "hoặc mô tả văn bản (ví dụ *Tóm tắt quyết định về định mức điện năng năm 2025*).")
 
 # Tin nhắn xã giao: CẢ tin nhắn (đã bỏ dấu, bỏ dấu câu) phải khớp – "chào bạn, cho hỏi quyết định 10/QĐ…" vẫn đi tìm.
 _ADDRESS = r"(?: (?:ban|em|anh|chi|tro ly|bot|ad|admin|moi nguoi|nhe|nha|nhieu|rat nhieu|a|ha))*"
@@ -97,7 +102,7 @@ def small_talk(text: str) -> Optional[str]:
 
 
 # câu trả lời cố định (không phải nội dung tra cứu): lượt hỏi nhận câu này không phải "câu hỏi trước" để ghép
-_FIXED_REPLIES = (GREETING_REPLY, THANKS_REPLY, HELP, OUT_OF_SCOPE_REPLY)
+_FIXED_REPLIES = (GREETING_REPLY, THANKS_REPLY, HELP, OUT_OF_SCOPE_REPLY, ASK_WHICH_DOCUMENT, CANCELLED, *SUMMARY_MARKERS)
 
 
 @dataclass
@@ -161,7 +166,30 @@ def summary_args(text: str) -> Tuple[str, str]:
     return " ".join(ref.split()) or text, style
 
 
+_SUMMARY_FILLER = re.compile(r"(?i)\b(cho tôi|cho mình|giúp|giùm|hộ|lại|nội dung|của|với|nhé|nha|đi|ý chính|điểm chính|"
+                             r"các|những|vài ý|bản tóm tắt|giúp tôi)\b")
+
+
+def summary_ref(rest: str, turns: List[Turn]) -> str:
+    """Văn bản cần tóm tắt khi người dùng nói tự nhiên. "Tóm tắt giúp tôi", "tóm tắt văn bản đó" không nêu văn bản → văn
+    bản của lượt trước: số hiệu đầu tiên trong câu trả lời trước, không có thì câu hỏi trước. "" = phải hỏi người dùng."""
+    ref, _ = summary_args(rest) if rest else ("", "")
+    own = " ".join(_SUMMARY_FILLER.sub(" ", REFERS_BACK.sub(" ", ref)).strip(" ,.:;?!").split())
+    if extract_codes(own) or len(own.split()) >= 2:
+        return own
+    previous = _real_turns(turns[:-1])
+    for t in reversed(previous):
+        if t.role == "assistant":
+            codes = extract_codes(t.text)
+            if codes:
+                return codes[0]
+            break
+    asked = [t.text for t in previous if t.role == "user"]
+    return asked[-1] if asked else ""
+
+
 def report_args(text: str) -> Tuple[str, str, List[str]]:
+    """Chủ đề (đã bỏ lời nhờ, động từ soạn, loại văn bản ở đầu câu), loại văn bản và số hiệu dùng làm căn cứ."""
     f = fold(text)
     if "to trinh" in f:
         kind = "to_trinh"
@@ -172,7 +200,7 @@ def report_args(text: str) -> Tuple[str, str, List[str]]:
     else:
         kind = "bao_cao"
     refs = [c for c in extract_codes(text) if "/" in c]
-    return text, kind, refs
+    return draft_topic(text), kind, refs
 
 
 FEATURE_OF_MODEL = {"hanoi-metro-hoi-dap": "hoi_dap", "hanoi-metro-tom-tat": "tom_tat", "hanoi-metro-soan-thao": "soan_thao"}
@@ -188,8 +216,10 @@ def build_plan(assistant: DocumentAssistant, model: str, turns: List[Turn], filt
     feature = FEATURE_OF_MODEL.get(model, "hoi_dap")
     if features is not None and feature not in features:
         return Plan(direct=_denied(feature))
-    asked_back = len(turns) > 1 and turns[-2].role == "assistant" and turns[-2].text.startswith(CLARIFY_MARKER)
-    reply = None if asked_back else small_talk(turns[-1].text)   # "ok" đáp câu hỏi lại thì để bộ hỏi lại xử lý
+    asked_back = (len(turns) > 1 and turns[-2].role == "assistant"
+                  and turns[-2].text.startswith((CLARIFY_MARKER, *SUMMARY_MARKERS)))
+    # "ok" đáp câu hỏi lại / tin xác nhận tóm tắt thì để bước đó xử lý, không phải lời cảm ơn
+    reply = None if asked_back else small_talk(turns[-1].text)
     if reply is not None:
         return Plan(direct=reply)
     notes: List[str] = []
@@ -205,6 +235,11 @@ def build_plan(assistant: DocumentAssistant, model: str, turns: List[Turn], filt
 def _dispatch(assistant: DocumentAssistant, model: str, feature: str, turns: List[Turn], filters: Optional[Filters],
               features: Optional[FrozenSet[str]]) -> Plan:
     text = turns[-1].text
+    # trả lời tin chọn văn bản / xác nhận tóm tắt văn bản dài ở lượt trước (src/gateway/summary.py)
+    if len(turns) > 1 and turns[-2].role == "assistant" and (features is None or "tom_tat" in features):
+        answered = summary_reply(assistant, turns[-2].text, text, filters)
+        if answered is not None:
+            return answered
     command = re.match(r"^/(\w+)\s*(.*)$", text, re.S)
     if command:
         name, rest = command.group(1).lower(), command.group(2).strip()
@@ -227,11 +262,37 @@ def _dispatch(assistant: DocumentAssistant, model: str, feature: str, turns: Lis
         return Plan(direct=_denied(feature))
     if model == "hanoi-metro-tom-tat":
         ref, style = summary_args(text)
-        return assistant.plan_summarize(ref, style=style, filters=filters)
+        return summary_plan(assistant, ref, style, filters)
     if model == "hanoi-metro-soan-thao":
         topic, kind, refs = report_args(text)
         return assistant.plan_report(topic, kind, doc_refs=refs or None, filters=filters)
+    if assistant.cfg.intent_router:
+        routed = _routed(assistant, turns, filters, features)
+        if routed is not None:
+            return routed
     return assistant.plan_ask(text, filters, history=history_text(turns), search_query=search_query_for(turns))
+
+
+def _routed(assistant: DocumentAssistant, turns: List[Turn], filters: Optional[Filters],
+            features: Optional[FrozenSet[str]]) -> Optional[Plan]:
+    """Model hỏi đáp: câu yêu cầu tóm tắt / soạn thảo (src/agent/intent.py) đi thẳng vào chức năng đó như /tomtat, /baocao;
+    None = câu tra cứu. Văn bản được tóm tắt và tài liệu dùng để soạn vẫn lọc theo phạm vi xem của người hỏi (filters)."""
+    text = turns[-1].text
+    intent = detect(text)
+    if intent.kind == TRA_CUU:
+        return None
+    if features is not None and intent.kind not in features:
+        return Plan(direct=_denied(intent.kind))
+    # "viết cho tôi bài thơ" cũng mở đầu bằng động từ soạn: câu ngoài phạm vi kho vẫn bị từ chối như ở luồng tra cứu
+    if assistant.scope is not None and not extract_codes(text) and not assistant.scope.inside(text):
+        return Plan(direct=OUT_OF_SCOPE_REPLY)
+    if intent.kind == TOM_TAT:
+        ref = summary_ref(intent.rest, turns)
+        if not ref:
+            return Plan(direct=ASK_WHICH_DOCUMENT)
+        return summary_plan(assistant, ref, summary_args(text)[1], filters)
+    topic, kind, refs = report_args(text)
+    return assistant.plan_report(topic, kind, doc_refs=refs or None, filters=filters)
 
 
 def _attach_notes(plan: Plan, notes: List[str]) -> Plan:

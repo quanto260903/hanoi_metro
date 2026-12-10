@@ -92,6 +92,24 @@ không tìm, không gọi LLM. Câu có số hiệu bỏ qua bước này; Ollam
 (10/12: `SCOPE_MARGIN`=0,01 chặn nhầm 0/206 câu nội bộ, bắt 43/50 câu ngoài lề). Lượt nhận câu đáp cố định không được ghép
 làm "câu hỏi trước" (`_real_turns`).
 
+**Nhận diện ý định** (`src/agent/intent.py`, gọi trong `_dispatch` → `_routed`, chỉ model hỏi đáp, `INTENT_ROUTER`): câu
+mở đầu bằng động từ tóm tắt ("tóm tắt", "nêu ý chính", vế ", tóm tắt cho tôi") → `plan_summarize`; bằng động từ soạn ("soạn",
+"viết", "dự thảo"; "lập/làm/chuẩn bị" + loại văn bản; "tôi cần một tờ trình…") → `plan_report`; còn lại → tra cứu. Câu có từ
+để hỏi ("ra sao", "nào", "gì"…) hoặc có chủ ngữ ("ai soạn…") không bao giờ là soạn thảo. Dùng QUY TẮC ngữ pháp, không so
+vector: đo 10/12 so nghĩa cả câu chỉ đúng 47/59 ("Tìm tờ trình về chi phí AI" ra soạn thảo vì chủ đề lấn át động từ). Câu được
+chuyển vẫn qua bộ định tuyến phạm vi ("viết bài thơ" → từ chối). "Tóm tắt giúp tôi"/"tóm tắt văn bản đó" → số hiệu đầu tiên
+trong câu trả lời trước (`summary_ref`), không có thì hỏi lại (`ASK_WHICH_DOCUMENT`). Đo: `python -m src.eval.intent_eval
+[--pham-vi]` (59/59 câu có nhãn – Claude tự viết, cần câu thật; 0/206 câu tra cứu bị chuyển nhầm). Lượt nối tiếp sau bản dự
+thảo ("thêm phần kinh phí") chưa được hiểu là sửa dự thảo: đi tra cứu.
+
+**Tóm tắt qua gateway** (`src/gateway/summary.py`, dùng cho `/tomtat`, model tóm tắt và câu nhờ tự nhiên): yêu cầu chỉ có
+mô tả → tin `**Chọn văn bản cần tóm tắt:**` liệt kê tối đa `SUMMARY_PICK_CANDIDATES` văn bản (lọc quyền), người dùng trả số
+thứ tự; văn bản cần hơn `SUMMARY_CONFIRM_CALLS` lượt LLM (`summary_calls`) → tin `**Văn bản dài:**` hỏi "đồng ý/không". Không
+giữ trạng thái: dòng `Mã xử lý: \`tomtat s=… d=<doc_id>\`` trong tin trước; doc_id từ lịch sử luôn tra lại theo quyền.
+`DocRecord.pending_pages` (frontmatter `pending_api_pages`) → ghi chú "còn N trang scan chưa đọc"; kho đã lập chỉ mục ghi
+bù bằng `python -m src.cli trang-cho [--dir data/corpus_md]` (chỉ sửa metadata SQLite). **Bẫy:** `plan_summarize` văn bản
+dài gọi LLM cho từng phần NGAY khi dựng plan – thử `build_plan` với văn bản dài là tốn phí thật.
+
 **Rẽ nhánh câu hỏi nhiệm vụ** (`src/agent/tasks.py`, `DocumentAssistant.plan_tasks`): câu "nhiệm vụ/việc được giao cho
 <phòng> <tháng/năm>" không đi tìm đoạn văn mà truy vấn thẳng bảng `doc_tasks` (`SQLiteStore.tasks_query`, có lọc quyền),
 trả bảng nhiệm vụ + nguồn, không gọi LLM. Tháng không kèm năm → năm gần nhất đã qua tháng đó (ghi chú cho người hỏi).

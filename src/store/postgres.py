@@ -127,6 +127,14 @@ class PostgresStore:
             row = c.execute("SELECT chunker_version FROM documents WHERE doc_id = %s", (doc_id,)).fetchone()
         return row["chunker_version"] if row else None
 
+    def set_pending_pages(self, pending: Dict[str, int]) -> int:
+        done = 0
+        with self._pool.connection() as c, c.transaction():
+            for doc_id, n in pending.items():
+                done += c.execute("UPDATE documents SET meta = jsonb_set(meta, '{pending_pages}', to_jsonb(%s::int)) "
+                                  "WHERE doc_id = %s", (int(n), doc_id)).rowcount
+        return done
+
     def get_document(self, doc_id: str) -> Optional[DocRecord]:
         with self._pool.connection() as c:
             row = c.execute("SELECT meta FROM documents WHERE doc_id = %s", (doc_id,)).fetchone()

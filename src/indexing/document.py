@@ -61,6 +61,27 @@ def parse_frontmatter(text: str) -> tuple:
     return meta, body
 
 
+def read_frontmatter(path: Path) -> Dict[str, Any]:
+    """Chỉ đọc phần frontmatter ở đầu file (không đọc cả văn bản dài)."""
+    lines: List[str] = []
+    with Path(path).open(encoding="utf-8") as fh:
+        if fh.readline().strip() != "---":
+            return {}
+        for line in fh:
+            if line.strip() == "---":
+                return parse_frontmatter("---\n" + "".join(lines) + "---\n")[0]
+            lines.append(line)
+    return {}
+
+
+def pending_pages(frontmatter: Dict[str, Any]) -> int:
+    """Số trang scan chưa đọc mà bước ghép Markdown ghi lại (pending_api_pages, src/ingestion/corpus.py); 0 = đủ trang."""
+    try:
+        return max(int(frontmatter.get("pending_api_pages") or 0), 0)
+    except (TypeError, ValueError):
+        return 0
+
+
 def load_markdown(path: Path) -> SourceDocument:
     path = Path(path)
     raw = path.read_text(encoding="utf-8")

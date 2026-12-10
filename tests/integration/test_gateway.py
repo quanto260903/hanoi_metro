@@ -7,7 +7,8 @@ from starlette.testclient import TestClient
 from src.agent.assistant import DocumentAssistant
 from src.agent.prompts import OUT_OF_SCOPE_REPLY
 from src.config import AgentConfig
-from src.gateway.server import GREETING_REPLY, THANKS_REPLY, Turn, create_app, history_text, search_query_for
+from src.gateway.server import (ASK_WHICH_DOCUMENT, GREETING_REPLY, THANKS_REPLY, Turn, create_app, history_text,
+                                search_query_for)
 from src.indexing.indexer import Blocklist
 from src.retrieval.engine import SearchEngine
 
@@ -67,6 +68,42 @@ def test_report_model_detects_type_and_cited_document(indexed_store):
     text = _content(_ask(client, "Tờ trình xin kinh phí khảo sát AFC theo 916/CV-VT&QLPT", model="hanoi-metro-soan-thao"))
     assert "<b>TỜ TRÌNH</b>" in text and "4. Kiến nghị" in llm.calls[0][1]
     assert "916.250926CV-VT&QLPT" in text
+
+
+def test_chat_model_routes_natural_summary_and_draft_requests(indexed_store):
+    """Model hỏi đáp: "tóm tắt…", "soạn…" đi vào chức năng tương ứng như /tomtat, /baocao; "tìm tờ trình…" vẫn tra cứu."""
+    client, llm = _client(indexed_store, reply="## 1. Căn cứ\nNội dung [1].")
+    summary = _content(_ask(client, "Tóm tắt giúp tôi công văn 916/CV-VT&QLPT thật ngắn"))
+    assert summary.startswith("### Tóm tắt: CV 916/CV-VT&QLPT") and "3–5 câu" in llm.calls[-1][1]
+    draft = _content(_ask(client, "Bạn ơi, soạn cho tôi tờ trình xin kinh phí khảo sát AFC"))
+    assert "<b>TỜ TRÌNH</b><br><b>xin kinh phí khảo sát AFC</b>" in draft and "4. Kiến nghị" in llm.calls[-1][1]
+    found = _content(_ask(client, "Tìm tờ trình về khảo sát AFC"))
+    assert "<b>TỜ TRÌNH</b>" not in found and "**Nguồn:**" in found
+    assert "soạn PHẦN NỘI DUNG" not in llm.calls[-1][0], "câu tìm văn bản không bị đưa sang soạn thảo"
+    assert len(llm.calls) == 3
+
+
+def test_summary_without_document_uses_previous_turn_or_asks(indexed_store):
+    client, llm = _client(indexed_store, reply="Tóm tắt nội dung.")
+    asked = _content(_ask(client, "tóm tắt giúp tôi"))
+    assert asked == ASK_WHICH_DOCUMENT and llm.calls == []
+    previous = [("user", "Công văn nào nói về thiết bị hỏng?"), ("assistant", "Xem công văn 916/CV-VT&QLPT [1].")]
+    text = _content(_ask(client, "tóm tắt văn bản đó", history=previous))
+    assert text.startswith("### Tóm tắt: CV 916/CV-VT&QLPT")
+
+
+def test_out_of_scope_draft_request_is_refused(indexed_store):
+    client, llm = _scoped_client(indexed_store, FakeScope(outside=("bài thơ",)))
+    assert _content(_ask(client, "Viết cho tôi một bài thơ về mùa thu")) == OUT_OF_SCOPE_REPLY and llm.calls == []
+
+
+def test_intent_router_can_be_switched_off(indexed_store):
+    llm = FakeLLM("Trả lời [1].")
+    assistant = DocumentAssistant(SearchEngine(indexed_store, [indexed_store], ABBREV), indexed_store, llm,
+                                  AgentConfig(intent_router=False), outbound_guard=Blocklist(set()).assert_allowed)
+    client = TestClient(create_app(lambda: assistant, KEY))
+    text = _content(_ask(client, "Tóm tắt công văn 916/CV-VT&QLPT"))
+    assert not text.startswith("### Tóm tắt") and "**Nguồn:**" in text
 
 
 def test_external_llm_refuses_blocked_documents(indexed_store):

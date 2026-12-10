@@ -354,6 +354,20 @@ class AgentConfig(BaseModel):
         default_factory=lambda: int(os.getenv("AGENT_SUMMARY_BATCH_TOKENS", "3000")),
         description="Kích thước mỗi phần khi tóm tắt văn bản dài theo kiểu map-reduce"
     )
+    summary_pick_candidates: int = Field(
+        default_factory=lambda: int(os.getenv("SUMMARY_PICK_CANDIDATES", "3")),
+        description="Yêu cầu tóm tắt chỉ có mô tả (không số hiệu): liệt kê tối đa ngần này văn bản khớp nhất để người dùng "
+                    "chọn; 0 hoặc 1 = tự chọn văn bản khớp nhất như trước"
+    )
+    summary_confirm_calls: int = Field(
+        default_factory=lambda: int(os.getenv("SUMMARY_CONFIRM_CALLS", "5")),
+        description="Văn bản cần nhiều lượt gọi LLM hơn số này mới tóm tắt được → hỏi xác nhận trước; 0 = không hỏi"
+    )
+    intent_router: bool = Field(
+        default_factory=lambda: os.getenv("INTENT_ROUTER", "on").lower() not in ("off", "0", "false"),
+        description="Model hỏi đáp tự nhận ra câu yêu cầu tóm tắt / soạn thảo (không cần gõ /tomtat, /baocao); "
+                    "off = mọi câu đi tra cứu như trước"
+    )
     organization: str = Field(default_factory=lambda: os.getenv("AGENT_ORGANIZATION", "CÔNG TY TNHH MTV ĐƯỜNG SẮT HÀ NỘI"))
     temperature: float = Field(
         default_factory=lambda: float(os.getenv("AGENT_TEMPERATURE", "0.1")),

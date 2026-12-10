@@ -185,7 +185,7 @@ không còn khâu mô hình chép lại kết quả.
 
 | Mô hình trong LibreChat | Dùng cho |
 |---|---|
-| Hỏi đáp tài liệu Hanoi Metro | Câu hỏi thường (hiểu câu hỏi nối tiếp); lệnh `/tomtat`, `/baocao`, `/lietke`, `/help` |
+| Hỏi đáp tài liệu Hanoi Metro | Câu hỏi thường (hiểu câu hỏi nối tiếp); câu nhờ "tóm tắt…", "soạn…" tự chuyển sang tóm tắt / soạn thảo (`INTENT_ROUTER`); lệnh `/tomtat`, `/baocao`, `/lietke`, `/help` |
 | Tóm tắt văn bản | Nhập số hiệu / mô tả; thêm "ngắn", "gạch đầu dòng" |
 | Soạn thảo văn bản | Nhập chủ đề; "tờ trình", "công văn", "tổng hợp" đổi loại; số hiệu trong câu làm căn cứ |
 

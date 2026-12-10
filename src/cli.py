@@ -21,6 +21,7 @@ from collections import Counter
 from pathlib import Path
 
 from src.config import settings
+from src.indexing.document import pending_pages, read_frontmatter
 from src.runtime import build_runtime
 from src.store.base import Filters
 
@@ -50,6 +51,9 @@ def main(argv=None) -> int:
     s.add_argument("--file", type=Path, action="append")
     s.add_argument("--dir", type=Path, help="Thư mục Markdown cần nạp (mặc định PROCESSED_MD_DIR; toàn kho: data/corpus_md)")
     sub.add_parser("status")
+    s = sub.add_parser("trang-cho", help="ghi số trang scan chưa đọc (frontmatter pending_api_pages) vào chỉ mục, "
+                                         "không lập chỉ mục lại – để bản tóm tắt báo văn bản còn thiếu trang")
+    s.add_argument("--dir", type=Path, default=Path("data/corpus_md"))
 
     for name in ("search", "ask"):
         s = sub.add_parser(name)
@@ -102,6 +106,19 @@ def main(argv=None) -> int:
         for f, err in report.failed.items():
             print(f"  LỖI {f}: {err}")
         return 1 if report.failed else 0
+
+    if args.cmd == "trang-cho":
+        pending = {}
+        for path in sorted(args.dir.glob("*.md")):
+            meta = read_frontmatter(path)
+            doc_id = str(meta.get("md5_hash") or "").lower()
+            if doc_id:
+                pending[doc_id] = pending_pages(meta)
+        written = rt.store.set_pending_pages(pending)
+        print(f"Đọc {len(pending)} file; ghi {written} văn bản trong chỉ mục; "
+              f"{sum(1 for n in pending.values() if n)} văn bản còn trang chưa đọc "
+              f"({sum(pending.values())} trang).")
+        return 0
 
     if args.cmd == "status":
         print(json.dumps(rt.store.stats(), ensure_ascii=False))

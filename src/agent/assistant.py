@@ -18,7 +18,7 @@ from src.agent import prompts
 from src.agent.llm import ChatModel
 from src.config import AgentConfig
 from src.indexing.enrich import document_warnings
-from src.indexing.models import DocRecord
+from src.indexing.models import Chunk, DocRecord
 from src.retrieval.engine import Evidence, SearchEngine, SearchResult
 from src.retrieval.scope import ScopeRouter
 from src.store.base import DocumentStore, Filters, access_allows
@@ -515,11 +515,11 @@ class DocumentAssistant:
         focus_text = f"\nTrọng tâm: {focus}" if focus else ""
         title = " – ".join(x for x in (f"{doc.loai_vb} {doc.so_hieu}".strip(), doc.trich_yeu or doc.title) if x)
         system = prompts.SUMMARY_SYSTEM.format(org=self.cfg.organization)
+        if doc.pending_pages:
+            notes.append(f"Văn bản còn {doc.pending_pages} trang scan chưa được đọc vào kho; bản tóm tắt chỉ dựa trên các "
+                         "trang đã đọc, có thể thiếu ý ở những trang đó.")
 
-        texts, last_crumb = [], None
-        for ch in chunks:
-            texts.append(f"{ch.breadcrumb}\n{ch.text}" if ch.breadcrumb and ch.breadcrumb != last_crumb else ch.text)
-            last_crumb = ch.breadcrumb
+        texts = self._summary_texts(chunks)
         full = "\n\n".join(texts)
 
         if approx_tokens(full) <= self.cfg.context_budget_tokens:
@@ -545,6 +545,31 @@ class DocumentAssistant:
             notes=notes, document=doc, extra_doc_ids=[doc.doc_id], fixed_sources=[source],
             tail=lambda body, cited: f"\n\n**Nguồn:** {cite_text(source, self.linker)}",
         )
+
+    @staticmethod
+    def _summary_texts(chunks: Sequence[Chunk]) -> List[str]:
+        texts, last_crumb = [], None
+        for ch in chunks:
+            texts.append(f"{ch.breadcrumb}\n{ch.text}" if ch.breadcrumb and ch.breadcrumb != last_crumb else ch.text)
+            last_crumb = ch.breadcrumb
+        return texts
+
+    def summary_calls(self, doc_id: str) -> int:
+        """Số lượt gọi LLM ước tính để tóm tắt cả văn bản: 1 nếu vừa một lần gọi, không thì mỗi phần một lượt + lượt gộp."""
+        texts = self._summary_texts(self.store.get_document_chunks(doc_id))
+        if approx_tokens("\n\n".join(texts)) <= self.cfg.context_budget_tokens:
+            return 1
+        return len(self._batch(texts, self.cfg.summary_batch_tokens)) + 1
+
+    def summary_candidates(self, ref: str, filters: Optional[Filters] = None, limit: int = 3) -> List[DocRecord]:
+        """Tối đa `limit` văn bản khớp nhất với mô tả (trong phạm vi xem của người hỏi), để người dùng chọn văn bản cần
+        tóm tắt thay vì hệ thống tự chọn văn bản khớp nhất – có thể nhầm sang một văn bản dài, tốn nhiều lượt LLM."""
+        docs: Dict[str, DocRecord] = {}
+        for ev in self.engine.search(ref, filters or Filters(), k=limit * 4).evidence:
+            docs.setdefault(ev.doc.doc_id, ev.doc)
+            if len(docs) == limit:
+                break
+        return list(docs.values())
 
     def summarize(self, ref: str, style: str = "chi_tiet", focus: str = "", filters: Optional[Filters] = None) -> Answer:
         plan = self.plan_summarize(ref, style, focus, filters)

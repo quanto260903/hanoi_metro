@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List, Optional, Tuple
 
-from src.indexing.document import SourceDocument, load_markdown
+from src.indexing.document import SourceDocument, load_markdown, pending_pages
 from src.indexing.models import Chunk, DocRecord, ParentSection
 from src.indexing.profiles import classify_profile, segment_document
 from src.indexing.structure import (
@@ -181,6 +181,7 @@ class StructuredChunker:
             lang=lang,
             pair_id=pair_id,
             cites=cites,
+            pending_pages=pending_pages(src.frontmatter),
         )
 
     @staticmethod

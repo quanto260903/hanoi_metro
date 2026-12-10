@@ -139,6 +139,12 @@ def test_gateway_applies_user_scope_features_and_logs(labelled, tmp_path):
     assert BB_ID not in text and "Biên bản thiết bị DC" not in text
     assert llm.calls == [] or all("Duy Tân" not in c[1] for c in llm.calls), "văn bản KHDA không tới LLM"
 
+    # nói tự nhiên thay cho /tomtat: vẫn chỉ trong phạm vi xem của người hỏi
+    calls = len(llm.calls)
+    text = _content(_ask_as(client, "nv.vt@vidu.vn", "Tóm tắt giúp tôi biên bản thiết bị DC Duy Tân"))
+    assert BB_ID not in text and "Biên bản thiết bị DC" not in text
+    assert all("Duy Tân" not in c[1] for c in llm.calls[calls:]), "văn bản KHDA không tới LLM"
+
     listing = _content(_ask_as(client, "nv.khda@vidu.vn", "/lietke"))
     assert "916/CV-VT&QLPT" not in listing
 
