@@ -125,7 +125,19 @@ class Runtime:
         from src.agent.assistant import DocumentAssistant
         from src.agent.llm import create_chat_model
         return DocumentAssistant(self.engine, self.store, create_chat_model(), self.settings.agent,
-                                 outbound_guard=self.blocklist.assert_allowed)
+                                 outbound_guard=self.blocklist.assert_allowed, scope=self.scope)
+
+    @cached_property
+    def scope(self):
+        """Bộ định tuyến phạm vi (src.retrieval.scope): mã hóa câu hỏi bằng cache của nhánh vector, câu mẫu một lần."""
+        r = self.settings.retrieval
+        if not r.scope_router:
+            return None
+        from src.retrieval.scope import ScopeRouter
+        folder = r.scope_dir if r.scope_dir.is_absolute() else self.settings.project_root / r.scope_dir
+        embedder = self.vector.embedder
+        return ScopeRouter.from_dir(folder, lambda texts: embedder.encode(texts)[0], self.vector.query_vector,
+                                    margin=r.scope_margin, cache=r.scope_cache, model=self.settings.embedding.model_name)
 
     @cached_property
     def indexer(self):

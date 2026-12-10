@@ -83,6 +83,15 @@ LibreChat → [1] gateway, quyền → [2] hỏi lại từ lạ? ──có─�
 - Không hỏi lại khi: tin nhắn dài hơn `CLARIFY_MAX_WORDS` (40 từ, tức là nội dung dán vào), hoặc từ nằm trong cụm tên
   tổ chức ("Công ty SAMAN", "CÔNG TY SAMAN ABE", "ABE Co., Ltd", "Liên danh A – B"); xem `_org_name`.
 
+**Câu xã giao và câu ngoài phạm vi**: câu chào/cảm ơn/"bạn là ai" (nhóm hữu hạn) bắt bằng quy tắc (`small_talk`, gateway).
+Câu ngoài phạm vi kho (thời tiết, kiến thức chung, giải trí…) KHÔNG bắt bằng danh sách từ khóa mà bằng bộ định tuyến
+theo nghĩa `src/retrieval/scope.py` (`ScopeRouter`, gọi trong `plan_ask` trước khi tìm): so vector bge-m3 câu hỏi hiện tại
+(không phải câu đã ghép) với câu mẫu `config/scope/trong_pham_vi.txt` / `ngoai_pham_vi.txt` → trả `OUT_OF_SCOPE_REPLY`,
+không tìm, không gọi LLM. Câu có số hiệu bỏ qua bước này; Ollama lỗi → coi là trong phạm vi. Câu lọt qua: quy tắc 5 của
+`ANSWER_SYSTEM` bảo LLM đáp đúng câu từ chối đó. Gặp loại câu mới lọt → thêm câu mẫu, đo lại `python -m src.eval.scope_eval`
+(10/12: `SCOPE_MARGIN`=0,01 chặn nhầm 0/206 câu nội bộ, bắt 43/50 câu ngoài lề). Lượt nhận câu đáp cố định không được ghép
+làm "câu hỏi trước" (`_real_turns`).
+
 **Rẽ nhánh câu hỏi nhiệm vụ** (`src/agent/tasks.py`, `DocumentAssistant.plan_tasks`): câu "nhiệm vụ/việc được giao cho
 <phòng> <tháng/năm>" không đi tìm đoạn văn mà truy vấn thẳng bảng `doc_tasks` (`SQLiteStore.tasks_query`, có lọc quyền),
 trả bảng nhiệm vụ + nguồn, không gọi LLM. Tháng không kèm năm → năm gần nhất đã qua tháng đó (ghi chú cho người hỏi).

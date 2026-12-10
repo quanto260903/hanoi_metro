@@ -5,8 +5,9 @@ import pytest
 from starlette.testclient import TestClient
 
 from src.agent.assistant import DocumentAssistant
+from src.agent.prompts import OUT_OF_SCOPE_REPLY
 from src.config import AgentConfig
-from src.gateway.server import Turn, create_app, search_query_for
+from src.gateway.server import GREETING_REPLY, THANKS_REPLY, Turn, create_app, history_text, search_query_for
 from src.indexing.indexer import Blocklist
 from src.retrieval.engine import SearchEngine
 
@@ -106,6 +107,61 @@ def test_small_talk_is_answered_without_search_or_llm(indexed_store, text):
     reply = _content(_ask(client, text))
     assert llm.calls == [] and "**Nguồn:**" not in reply
     assert ".pdf" not in reply                             # không trích văn bản nào
+
+
+class FakeScope:
+    """Thay bộ định tuyến theo nghĩa (đo thật ở src/eval/scope_eval.py): ghi lại câu được xét, chặn câu có chữ đánh dấu."""
+    def __init__(self, outside=("thời tiết", "thủ đô")):
+        self.outside, self.seen = outside, []
+
+    def inside(self, text):
+        self.seen.append(text)
+        return not any(w in text.lower() for w in self.outside)
+
+
+def _scoped_client(store, scope):
+    llm = FakeLLM("Tài liệu hiện có không đề cập [1].")
+    assistant = DocumentAssistant(SearchEngine(store, [store], ABBREV), store, llm, AgentConfig(),
+                                  outbound_guard=Blocklist(set()).assert_allowed, scope=scope)
+    return TestClient(create_app(lambda: assistant, KEY)), llm
+
+
+def test_out_of_scope_question_is_refused_politely_without_search_or_llm(indexed_store):
+    """Ca người dùng gặp 10/12: "hello" rồi "thời tiết hôm nay thế nào" → trước đây "tài liệu không có thông tin"."""
+    scope = FakeScope()
+    client, llm = _scoped_client(indexed_store, scope)
+    hello = [("user", "hello"), ("assistant", GREETING_REPLY)]
+    reply = _content(_ask(client, "thời tiết hôm nay thế nào", history=hello))
+    assert reply == OUT_OF_SCOPE_REPLY and llm.calls == []
+    assert scope.seen == ["thời tiết hôm nay thế nào"]      # không ghép với "hello"
+    # hỏi ngoài lề ngay sau một câu tra cứu: xét câu hiện tại, không xét câu đã ghép với câu tra cứu trước
+    real = [("user", "Thiết bị nào tại DC Duy Tân bị hỏng?"), ("assistant", "Cisco Switch [1].")]
+    assert _content(_ask(client, "thời tiết hôm nay thế nào", history=real)) == OUT_OF_SCOPE_REPLY
+    # câu trong phạm vi và câu có số hiệu vẫn đi tìm như thường
+    assert "**Nguồn:**" in _content(_ask(client, "Thiết bị nào tại DC Duy Tân bị hỏng?")) and len(llm.calls) == 1
+    scope.seen.clear()
+    _ask(client, "thời tiết trong công văn 916/CV-VT&QLPT")
+    assert scope.seen == [] and len(llm.calls) == 2
+
+
+def test_answer_prompt_tells_llm_how_to_refuse_what_slips_through(indexed_store):
+    client, llm = _scoped_client(indexed_store, FakeScope(outside=()))
+    _ask(client, "Thiết bị nào tại DC Duy Tân bị hỏng?")
+    assert OUT_OF_SCOPE_REPLY in llm.calls[0][0]
+
+
+def test_off_topic_turns_are_not_glued_to_the_next_question():
+    hello = [Turn("user", "hello"), Turn("assistant", GREETING_REPLY)]
+    assert search_query_for(hello + [Turn("user", "thiết bị nào bị hỏng?")]) == "thiết bị nào bị hỏng?"
+    assert "Ví dụ" not in history_text(hello + [Turn("user", "thiết bị nào bị hỏng?")])
+    assert "Nhiệm vụ được giao" not in history_text(hello + [Turn("user", "thiết bị nào bị hỏng?")])
+    # lượt ngoài lề nhận ra qua câu đáp cố định trong lịch sử (gateway không giữ trạng thái)
+    weather = [Turn("user", "thời tiết hôm nay thế nào"), Turn("assistant", OUT_OF_SCOPE_REPLY)]
+    assert search_query_for(weather + [Turn("user", "còn thiết bị nào khác?")]) == "còn thiết bị nào khác?"
+    # câu hỏi thật trước lời cảm ơn vẫn được ghép
+    real = [Turn("user", "Thiết bị nào tại DC Duy Tân bị hỏng?"), Turn("assistant", "Cisco [1].")]
+    turns = real + [Turn("user", "cảm ơn"), Turn("assistant", THANKS_REPLY), Turn("user", "còn thiết bị nào khác?")]
+    assert search_query_for(turns).startswith("Thiết bị nào tại DC Duy Tân bị hỏng?")
 
 
 def test_greeting_with_a_real_question_still_searches(indexed_store):

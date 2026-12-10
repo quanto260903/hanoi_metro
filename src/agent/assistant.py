@@ -20,6 +20,7 @@ from src.config import AgentConfig
 from src.indexing.enrich import document_warnings
 from src.indexing.models import DocRecord
 from src.retrieval.engine import Evidence, SearchEngine, SearchResult
+from src.retrieval.scope import ScopeRouter
 from src.store.base import DocumentStore, Filters, access_allows
 from src.text.codes import extract_codes, normalize_code
 from src.text.normalize import approx_tokens, content_terms
@@ -198,8 +199,11 @@ def format_listing(docs: List[DocRecord], total: int) -> str:
 
 class DocumentAssistant:
     def __init__(self, engine: SearchEngine, store: DocumentStore, llm: ChatModel, config: AgentConfig,
-                 outbound_guard: Optional[Callable[[Sequence[str]], None]] = None, linker: Optional[Linker] = None):
+                 outbound_guard: Optional[Callable[[Sequence[str]], None]] = None, linker: Optional[Linker] = None,
+                 scope: Optional[ScopeRouter] = None):
         self.engine = engine
+        # nhận ra câu hỏi ngoài phạm vi kho (thời tiết, kiến thức chung…) → từ chối lịch sự, không tìm, không gọi LLM
+        self.scope = scope
         self.store = store
         self.llm = llm
         self.cfg = config
@@ -476,6 +480,10 @@ class DocumentAssistant:
         rel_q = self.relation_query(search_query or question, follow_up)
         if rel_q is not None:
             return self.plan_relations(rel_q, filters)
+        # xét câu hiện tại, không xét câu đã ghép với câu trước: "thời tiết hôm nay thế nào" hỏi sau một câu tra cứu bị
+        # ghép thành câu nội bộ. Câu nối tiếp ngắn ("ai ký vậy") có câu mẫu trong phạm vi nên không bị chặn.
+        if self.scope is not None and not extract_codes(question) and not self.scope.inside(question):
+            return Plan(direct=prompts.OUT_OF_SCOPE_REPLY)
         res = self.engine.search(search_query or question, filters)
         notes = [f"Nhánh tìm kiếm '{b}' đang lỗi; kết quả chỉ từ nhánh còn lại." for b in res.degraded]
         if res.map_scope is not None and res.map_scope.doc_ids and not res.map_scope.too_broad:
@@ -490,7 +498,7 @@ class DocumentAssistant:
         if history:
             user = f"LỊCH SỬ HỘI THOẠI GẦN ĐÂY (chỉ để hiểu câu hỏi, không phải nguồn):\n{history}\n\n{user}"
         return Plan(
-            system=prompts.ANSWER_SYSTEM.format(org=self.cfg.organization), user=user, context=context,
+            system=prompts.ANSWER_SYSTEM.format(org=self.cfg.organization, out_of_scope=prompts.OUT_OF_SCOPE_REPLY), user=user, context=context,
             sources=sources, notes=notes, tail=lambda body, cited: "\n\n" + sources_block(cited, linker=self.linker) if cited else "",
         )
 

@@ -1,0 +1,86 @@
+# Câu mẫu TRONG phạm vi: câu hỏi về công việc, văn bản, đơn vị, vận hành của Công ty Đường sắt Hà Nội.
+# Bộ định tuyến (src/retrieval/scope.py) so câu hỏi với các câu này theo nghĩa. Mỗi dòng một câu; dòng # là chú thích.
+# Không chép câu từ bộ đo data/eval/ vào đây (để phép đo còn khách quan). Sửa file → cache vector tự tính lại.
+# Nên có cả câu gần nghĩa với câu ngoài lề nhưng là việc nội bộ (giờ chạy tàu, thời tiết ảnh hưởng thi công, giá vé…).
+
+# văn bản, quyết định, công văn
+Quyết định thành lập ban chỉ đạo năm nay do ai ký?
+Công văn gửi Sở Xây dựng về tiến độ dự án tháng trước
+Có văn bản nào hướng dẫn quy trình mua sắm thiết bị không?
+Tìm thông báo kết luận cuộc họp giao ban tuần này
+Tờ trình xin phê duyệt dự toán bảo dưỡng đoàn tàu
+Kế hoạch đào tạo nhân viên lái tàu năm 2026
+Biên bản nghiệm thu hệ thống điện chiếu sáng nhà ga
+Văn bản nào quy định về chế độ công tác phí?
+Báo cáo tình hình sản xuất kinh doanh quý III
+Nội dung chính của nghị quyết hội đồng thành viên gần nhất
+Quy chế quản lý tài sản cố định của công ty
+Có quyết định nào về điều động cán bộ không?
+Công văn trả lời kiến nghị của hành khách về nhà vệ sinh ga
+Hợp đồng bảo trì thang máy, thang cuốn ký với đơn vị nào?
+Hồ sơ mời thầu gói thầu cung cấp vật tư dự phòng
+Liệt kê các văn bản về phòng cháy chữa cháy năm 2025
+Văn bản đi gửi Ủy ban nhân dân thành phố tháng 9
+Thông báo lịch nghỉ Tết Nguyên đán của công ty
+Kết luận thanh tra về công tác quản lý tài chính
+Tổng hợp ý kiến góp ý dự thảo quy chế lương
+# vận hành, thiết bị, tuyến, ga, depot
+Thiết bị nào tại depot Phú Lương bị hỏng?
+Sự cố cửa chắn sân ga tuyến 2A xử lý thế nào?
+Tình trạng hệ thống thu soát vé tự động AFC
+Kế hoạch bảo dưỡng định kỳ đoàn tàu tuyến Nhổn – ga Hà Nội
+Giờ chạy chuyến tàu đầu tiên và cuối cùng trên tuyến 2A
+Tàu tuyến 3 chạy đến mấy giờ tối?
+Giá vé tháng của tuyến Cát Linh – Hà Đông là bao nhiêu?
+Phương án ứng phó mưa bão, ngập úng tại các nhà ga trên cao
+Thời tiết xấu ảnh hưởng thế nào đến tiến độ thi công tuyến 3?
+Quy trình xử lý khi tàu dừng giữa hai ga
+Số lượng hành khách đi tàu tháng 10 là bao nhiêu?
+Hệ thống tín hiệu CBTC có lỗi gì được báo cáo?
+Kết quả kiểm định chất lượng đường ray đoạn trên cao
+Danh sách thiết bị trung tâm dữ liệu DC Duy Tân
+Công tác vệ sinh công nghiệp nhà ga do đơn vị nào đảm nhiệm?
+Phương án đảm bảo an ninh trật tự dịp lễ 2/9
+Tình hình cung cấp điện kéo cho tuyến 2A
+Diễn tập ứng phó sự cố cháy trong hầm tuyến 3
+Bảo hiểm tài sản đoàn tàu năm nay mua của công ty nào?
+Phụ tùng thay thế cho hệ thống điều hòa toa xe
+Kế hoạch chạy tàu tăng cường dịp Tết
+Đường dây nóng phản ánh của hành khách hoạt động ra sao?
+# đơn vị, nhân sự, nhiệm vụ
+Nhiệm vụ được giao cho Phòng Tài chính – Kế toán tháng này
+Xí nghiệp vận hành 2A có những việc gì chưa hoàn thành?
+Phòng Tổ chức – Hành chính phụ trách những việc nào?
+Ai là người phụ trách mảng an toàn lao động?
+Kế hoạch tuyển dụng nhân viên nhà ga năm tới
+Quy định về chế độ nghỉ phép năm của người lao động
+Chế độ lương thưởng tháng 13 của công ty
+Đánh giá thi đua khen thưởng cuối năm cho các phòng
+Lịch họp giao ban của ban giám đốc
+Công đoàn công ty tổ chức hoạt động gì cho người lao động?
+Đơn vị nào chịu trách nhiệm quản lý hạ tầng tuyến 2A?
+Danh sách cán bộ được cử đi đào tạo ở nước ngoài
+# tài chính, dự án, đối tác
+Kinh phí trợ giá vận tải công cộng năm 2026
+Dự toán chi phí vận hành tuyến 3 đoạn trên cao
+Tiến độ giải ngân vốn đầu tư dự án
+Văn bản làm việc với nhà thầu Trung Quốc về bảo hành đoàn tàu
+Hợp tác với đối tác Pháp về chuyển giao công nghệ vận hành
+Kế hoạch số hóa hồ sơ lưu trữ của công ty
+Báo cáo quyết toán năm tài chính 2025
+Đề xuất mua sắm phần mềm quản lý bảo trì
+# câu hỏi nối tiếp, câu ngắn trong hội thoại tra cứu
+Còn gì nữa không?
+Chi tiết hơn được không?
+Văn bản đó do ai ký?
+Quyết định này có hiệu lực từ ngày nào?
+Ngoài ra còn thiết bị nào khác?
+Nó căn cứ vào những văn bản nào?
+Tóm tắt ý chính giúp tôi
+Cho tôi xem văn bản gốc
+Thời hạn hoàn thành là khi nào?
+Phòng nào được giao thực hiện?
+Có văn bản nào mới hơn không?
+Năm ngoái thì sao?
+Liệt kê hết ra
+Ai chủ trì việc này?

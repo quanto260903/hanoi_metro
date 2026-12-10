@@ -243,6 +243,23 @@ class RetrievalConfig(BaseModel):
         default_factory=lambda: Path(os.getenv("TERM_REVIEW_PATH", "data/map/ten_cho_duyet.sqlite")),
         description="Sổ cách viết người dùng xác nhận khi được hỏi lại; chỉ dùng chung sau khi cán bộ duyệt (python -m src.map cho-duyet)"
     )
+    scope_router: bool = Field(
+        default_factory=lambda: os.getenv("SCOPE_ROUTER", "on").lower() not in ("off", "0", "false"),
+        description="Từ chối lịch sự câu hỏi ngoài phạm vi kho (thời tiết, kiến thức chung…) bằng vector câu hỏi, không gọi LLM"
+    )
+    scope_dir: Path = Field(
+        default_factory=lambda: Path(os.getenv("SCOPE_EXAMPLES_DIR", "config/scope")),
+        description="Thư mục câu mẫu trong_pham_vi.txt / ngoai_pham_vi.txt của bộ định tuyến phạm vi"
+    )
+    scope_margin: float = Field(
+        default_factory=lambda: float(os.getenv("SCOPE_MARGIN", "0.01")),
+        description="Câu hỏi ngoài phạm vi khi điểm giống câu ngoài lề vượt điểm giống câu nội bộ ít nhất mức này "
+                    "(đo: python -m src.eval.scope_eval)"
+    )
+    scope_cache: Path = Field(
+        default_factory=lambda: Path(os.getenv("SCOPE_CACHE_PATH", "data/scope/vectors.npz")),
+        description="Cache vector câu mẫu phạm vi (tự tính lại khi sửa câu mẫu hoặc đổi mô hình embedding)"
+    )
 
 
 # Viết tắt tiếng Anh phổ thông, một nghĩa: không hỏi lại dù không có trong phần kho người hỏi được xem.

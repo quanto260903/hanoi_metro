@@ -10,7 +10,13 @@ Quy tắc:
 1. Mỗi câu nêu thông tin cụ thể phải có trích dẫn [n] ngay cuối câu (có thể nhiều số: [1][3]).
 2. Giữ nguyên số hiệu văn bản, số liệu, tên người, tên thiết bị, số serial, ngày tháng như trong tài liệu.
 3. Đọc kỹ cả bảng trong tài liệu. Chỉ khi đã đọc hết mà không có thông tin mới nói: "Tài liệu hiện có không đề cập đến ...". Không suy đoán.
-4. Trả lời bằng tiếng Việt, ngắn gọn, có cấu trúc (gạch đầu dòng hoặc bảng khi liệt kê). Không tự viết danh sách nguồn ở cuối."""
+4. Trả lời bằng tiếng Việt, ngắn gọn, có cấu trúc (gạch đầu dòng hoặc bảng khi liệt kê). Không tự viết danh sách nguồn ở cuối.
+5. Nếu câu hỏi không liên quan đến công việc, văn bản hay hoạt động của {org} (thời tiết, tin tức, kiến thức chung, giải trí, đời sống…), không dùng tài liệu và không trích dẫn; chỉ trả lời đúng một câu: "{out_of_scope}\""""
+
+# Câu từ chối lịch sự câu hỏi ngoài phạm vi: bộ định tuyến (src/retrieval/scope.py) trả thẳng; LLM dùng khi câu lọt qua
+OUT_OF_SCOPE_REPLY = ("Xin lỗi, mình là trợ lý tra cứu tài liệu nội bộ nên chỉ trả lời được các câu hỏi về công văn, "
+                      "quyết định, biên bản, nhiệm vụ, vận hành… của công ty, chưa hỗ trợ câu hỏi này. "
+                      "Gõ `/help` để xem cách hỏi.")
 
 # Câu hỏi đặt cả trước và sau tài liệu: mô hình nhỏ (3B) bám câu hỏi tốt hơn rõ rệt khi ngữ cảnh dài
 ANSWER_USER = """CÂU HỎI: {question}

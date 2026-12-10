@@ -1,0 +1,68 @@
+# Câu mẫu NGOÀI phạm vi: câu hỏi đời thường mà kho tài liệu nội bộ không thể trả lời → trợ lý từ chối lịch sự.
+# Bộ định tuyến (src/retrieval/scope.py) so câu hỏi với các câu này theo nghĩa, nên chỉ cần đại diện mỗi loại vài câu,
+# không cần liệt kê hết cách nói. Gặp loại câu mới lọt qua → thêm 2–3 câu đại diện vào đây.
+# Không chép câu từ bộ đo data/eval/ vào đây. Sửa file → cache vector tự tính lại.
+
+# thời tiết, giờ giấc, ngày tháng
+Thời tiết hôm nay thế nào?
+Ngày mai Hà Nội có mưa không?
+Nhiệt độ bây giờ bao nhiêu độ?
+Cuối tuần này trời có nắng không?
+Mấy giờ rồi?
+Hôm nay là thứ mấy?
+Hôm nay ngày bao nhiêu âm lịch?
+Còn bao nhiêu ngày nữa đến Tết?
+# tin tức, giá cả, tài chính cá nhân
+Có tin tức gì mới hôm nay?
+Giá vàng hôm nay bao nhiêu?
+Tỷ giá đô la hôm nay
+Giá xăng tăng hay giảm?
+Có nên mua bitcoin lúc này không?
+Cổ phiếu nào đáng đầu tư?
+Lãi suất gửi tiết kiệm ngân hàng nào cao nhất?
+# thể thao, giải trí
+Kết quả trận bóng đá tối qua
+Đội tuyển Việt Nam đá trận tiếp theo khi nào?
+Gợi ý cho tôi một bộ phim hay
+Bài hát nào đang hot nhất?
+Kể cho tôi một câu chuyện cười
+Đố vui một câu đi
+Chơi trò chơi với tôi nhé
+Ca sĩ nào nổi tiếng nhất Việt Nam?
+# kiến thức chung
+Thủ đô của nước Pháp là gì?
+Ai là người phát minh ra bóng đèn?
+Trái đất cách mặt trời bao xa?
+Chiến tranh thế giới thứ hai kết thúc năm nào?
+Vì sao bầu trời có màu xanh?
+Dân số Việt Nam là bao nhiêu?
+Núi cao nhất thế giới là núi nào?
+Giải thích thuyết tương đối
+# toán, lập trình, dịch thuật, viết lách không liên quan công việc
+Tính giúp tôi 123 nhân 456
+Giải phương trình bậc hai x bình phương trừ 4 bằng 0
+Viết code Python sắp xếp một mảng
+Cách sửa lỗi Excel không mở được file
+Dịch câu này sang tiếng Anh: tôi yêu Hà Nội
+Làm một bài thơ về mùa thu
+Viết bài văn tả con mèo
+# đời sống, sức khỏe, du lịch, mua sắm
+Món ăn nào ngon cho bữa tối?
+Công thức nấu phở bò
+Bị đau đầu thì nên uống thuốc gì?
+Làm sao để giảm cân nhanh?
+Đi du lịch Đà Nẵng nên ở đâu?
+Quán cà phê nào đẹp ở Hà Nội?
+Mua điện thoại nào tốt trong tầm giá mười triệu?
+Tư vấn cho tôi cách chăm sóc cây cảnh
+# trò chuyện về trợ lý, tâm sự
+Bạn có người yêu chưa?
+Bạn bao nhiêu tuổi?
+Bạn có buồn không?
+Tôi đang chán quá, nói chuyện với tôi đi
+Bạn thích màu gì?
+Bạn là người hay máy?
+ChatGPT với bạn ai thông minh hơn?
+# chính trị, tôn giáo, chủ đề nhạy cảm ngoài công việc
+Bạn nghĩ gì về bầu cử Mỹ?
+Tôn giáo nào đúng nhất?

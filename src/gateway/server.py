@@ -37,6 +37,7 @@ from src.access.policy import AccessPolicy, PolicySource, Principal
 from src.access.registration import CHO_DUYET, COMMANDS, Registrations, handle_command, status_text
 from src.agent.assistant import DocumentAssistant, Plan
 from src.agent.errors import user_message
+from src.agent.prompts import OUT_OF_SCOPE_REPLY
 from src.agent.relations import REFERS_BACK
 from src.config import settings
 from src.files.attachments import PDF, Message, parse_messages, read_pages, secret_reason, split_kinds
@@ -83,7 +84,9 @@ _SMALL_TALK = (
 
 def small_talk(text: str) -> Optional[str]:
     """Câu chào / cảm ơn / hỏi trợ lý là ai → câu trả lời cố định; không tìm kiếm, không gọi LLM (tìm vector luôn trả
-    vài đoạn "gần nhất" dù không liên quan, và không cần gửi nội dung nội bộ ra LLM để chào lại)."""
+    vài đoạn "gần nhất" dù không liên quan, và không cần gửi nội dung nội bộ ra LLM để chào lại).
+    Chỉ nhóm câu hữu hạn này dùng quy tắc; câu hỏi ngoài phạm vi kho (thời tiết, kiến thức chung…) đủ kiểu nói nên do bộ
+    định tuyến theo nghĩa xử lý (src/retrieval/scope.py, gọi trong DocumentAssistant.plan_ask)."""
     key = " ".join(re.sub(r"[^\w\s]", " ", fold(text)).split())
     if not key or len(key.split()) > 8:
         return None
@@ -91,6 +94,10 @@ def small_talk(text: str) -> Optional[str]:
         if rx.match(key):
             return {"chao": GREETING_REPLY, "cam_on": THANKS_REPLY, "gioi_thieu": HELP}[kind]
     return None
+
+
+# câu trả lời cố định (không phải nội dung tra cứu): lượt hỏi nhận câu này không phải "câu hỏi trước" để ghép
+_FIXED_REPLIES = (GREETING_REPLY, THANKS_REPLY, HELP, OUT_OF_SCOPE_REPLY)
 
 
 @dataclass
@@ -111,10 +118,26 @@ def parse_turns(messages: List[dict]) -> List[Turn]:
     return [Turn(m.get("role", ""), _text_of(m.get("content")).strip()) for m in messages if m.get("role") in ("user", "assistant")]
 
 
+def _real_turns(turns: List[Turn]) -> List[Turn]:
+    """Bỏ các cặp xã giao / ngoài phạm vi (câu người dùng và câu đáp cố định ngay sau nó): "hello" hay "thời tiết hôm nay"
+    không phải câu hỏi trước để ghép, lời chào lại (có câu ví dụ) không phải lịch sử cho LLM. Gateway không giữ trạng
+    thái nên nhận ra lượt ngoài lề qua câu đáp cố định trong lịch sử, không phải mã hóa lại câu hỏi cũ."""
+    kept: List[Turn] = []
+    for i, t in enumerate(turns):
+        reply = turns[i + 1] if t.role == "user" and i + 1 < len(turns) and turns[i + 1].role == "assistant" else None
+        fixed = small_talk(t.text) is not None or (reply is not None and reply.text.startswith(_FIXED_REPLIES))
+        if t.role == "user" and fixed:
+            continue
+        if t.role == "assistant" and t.text.startswith(_FIXED_REPLIES):
+            continue
+        kept.append(t)
+    return kept
+
+
 def history_text(turns: List[Turn], max_chars: int = 1500) -> str:
-    """Hai lượt gần nhất trước câu hỏi hiện tại (bỏ phần danh sách nguồn) để LLM hiểu câu hỏi nối tiếp."""
+    """Hai lượt gần nhất trước câu hỏi hiện tại (bỏ phần danh sách nguồn và lượt xã giao) để LLM hiểu câu hỏi nối tiếp."""
     lines = []
-    for t in turns[-5:-1]:
+    for t in (_real_turns(turns[:-1]) + turns[-1:])[-5:-1]:
         body = t.text.split("**Nguồn:**")[0].strip()
         lines.append(f"{'Người dùng' if t.role == 'user' else 'Trợ lý'}: {body[:600]}")
     return "\n".join(lines)[-max_chars:]
@@ -124,7 +147,7 @@ def search_query_for(turns: List[Turn]) -> str:
     """Câu hỏi ngắn kiểu "còn thiết bị nào khác?", hoặc câu có đại từ chỉ văn bản trước ("nó", "quyết định đó"…) dù dài,
     được ghép với câu hỏi trước để tìm đúng tài liệu. Câu tự nêu số hiệu thì không ghép."""
     current = turns[-1].text
-    previous = [t.text for t in turns[:-1] if t.role == "user"]
+    previous = [t.text for t in _real_turns(turns[:-1]) if t.role == "user"]
     refers_back = len(current.split()) < 8 or bool(REFERS_BACK.search(current))
     if previous and refers_back and not extract_codes(current):
         return f"{previous[-1]} {current}"
@@ -545,12 +568,15 @@ def file_features(blocklist, host: str, port: int) -> Optional[FileFeatures]:
                         cfg.review_max_sections, blocklist.is_blocked, scan)
 
 
-def warm_up(engine) -> None:
+def warm_up(engine, scope=None) -> None:
     """Một lượt tìm khởi động: nạp mô hình nhúng (Ollama bge-m3, ~5 s lần đầu) và chỉ mục trước khi nhận câu hỏi,
-    để người hỏi đầu tiên không phải chờ. Lỗi ở đây không chặn khởi động (nhánh lỗi được báo khi tìm thật)."""
+    để người hỏi đầu tiên không phải chờ. Bộ định tuyến phạm vi mã hóa sẵn câu mẫu (~10–15 s khi chưa có cache).
+    Lỗi ở đây không chặn khởi động (nhánh lỗi được báo khi tìm thật)."""
     started = time.perf_counter()
     try:
         engine.search("khởi động hệ thống", Filters(), k=1)
+        if scope is not None:
+            scope.judge("khởi động hệ thống")
         logger.info(f"Đã nạp sẵn mô hình tìm kiếm ({(time.perf_counter() - started) * 1000:.0f} ms).")
     except Exception as e:
         logger.warning(f"Lượt tìm khởi động lỗi ({type(e).__name__}); câu hỏi đầu tiên có thể chậm.")
@@ -583,7 +609,7 @@ def main() -> None:
         logger.warning("ACCESS_CONTROL=off trong khi gateway mở ra mạng: mọi người dùng xem toàn bộ kho.")
     rt = build_runtime()
     assistant = rt.assistant  # nạp sẵn mô hình, kết nối Qdrant trước khi nhận yêu cầu
-    warm_up(rt.engine)
+    warm_up(rt.engine, rt.scope)
     if not rt.blocklist.configured and getattr(assistant.llm, "external", False):
         logger.error(f"Danh sách chặn tài liệu mật chưa cấu hình ({rt.blocklist.problem}): mọi câu hỏi cần gọi LLM "
                      "bên ngoài sẽ bị từ chối cho tới khi đặt BLOCKLIST_DIR đúng.")

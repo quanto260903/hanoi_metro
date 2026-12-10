@@ -53,6 +53,10 @@ class QdrantBranch:
         # mã hóa một lần. Mã hóa là tất định nên dùng chung giữa các câu hỏi cũng đúng; giới hạn 256 câu gần nhất.
         self._encode = functools.lru_cache(maxsize=256)(embedder.encode_query)
 
+    def query_vector(self, text: str) -> List[float]:
+        """Vector dense của câu hỏi, dùng chung cache với lượt tìm (bộ định tuyến phạm vi mã hóa câu hỏi trước khi tìm)."""
+        return self._encode(text)[0]
+
     def ensure_collection(self) -> None:
         if self._ready:
             return
