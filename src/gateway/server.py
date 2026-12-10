@@ -45,7 +45,7 @@ from src.files.excel_flow import ExcelFlow
 from src.files.review import ReviewFlow
 from src.files.uploads import FileLinks, UploadStore, media_type as file_media_type
 from src.gateway.documents import DocumentLinks, media_type, parse_path_map
-from src.map.clarify import Clarifier
+from src.map.clarify import MARKER as CLARIFY_MARKER, Clarifier
 from src.store.base import Filters, access_allows
 from src.text.codes import extract_codes
 from src.text.normalize import fold
@@ -64,6 +64,33 @@ HELP = """**Trợ lý tài liệu Hanoi Metro** – cách dùng:
 - `/baocao <chủ đề>` – soạn dự thảo; ghi *tờ trình*, *công văn*, *tổng hợp* để đổi loại; ghi số hiệu để dùng làm căn cứ
 - `/lietke <điều kiện>` – liệt kê đầy đủ, ví dụ: */lietke quyết định năm 2024 về bảo hiểm*
 - `/phongban` – xem / khai báo đơn vị công tác (`/phongban KHDA Nguyễn Văn A`); trưởng phòng: `/choduyet`, `/duyet <email>`"""
+
+GREETING_REPLY = ("Xin chào! Mình là trợ lý tra cứu tài liệu nội bộ Hanoi Metro. Bạn cứ hỏi về công văn, quyết định, "
+                  "biên bản, nhiệm vụ được giao… ví dụ: *Nhiệm vụ được giao cho Phòng Kế hoạch – Dự án tháng 10/2026?* "
+                  "Gõ `/help` để xem các lệnh.")
+THANKS_REPLY = "Rất vui được hỗ trợ bạn. Cần tra cứu thêm gì bạn cứ hỏi nhé."
+
+# Tin nhắn xã giao: CẢ tin nhắn (đã bỏ dấu, bỏ dấu câu) phải khớp – "chào bạn, cho hỏi quyết định 10/QĐ…" vẫn đi tìm.
+_ADDRESS = r"(?: (?:ban|em|anh|chi|tro ly|bot|ad|admin|moi nguoi|nhe|nha|nhieu|rat nhieu|a|ha))*"
+_SMALL_TALK = (
+    (re.compile(rf"^(?:xin )?(?:chao|hello|helo|hi|hey|alo|good (?:morning|afternoon|evening)){_ADDRESS}$"), "chao"),
+    (re.compile(rf"^(?:cam on|thanks?|thank you|tks|ok|oke|okay|vang|da|duoc roi|tot qua|tuyet|hay qua|bye|tam biet)"
+                rf"{_ADDRESS}$"), "cam_on"),
+    (re.compile(r"^(?:ban|em|tro ly|bot)? ?(?:la ai|ten gi|lam duoc gi|giup duoc gi|co the lam gi|biet lam gi|"
+                r"dung the nao|su dung the nao)$"), "gioi_thieu"),
+)
+
+
+def small_talk(text: str) -> Optional[str]:
+    """Câu chào / cảm ơn / hỏi trợ lý là ai → câu trả lời cố định; không tìm kiếm, không gọi LLM (tìm vector luôn trả
+    vài đoạn "gần nhất" dù không liên quan, và không cần gửi nội dung nội bộ ra LLM để chào lại)."""
+    key = " ".join(re.sub(r"[^\w\s]", " ", fold(text)).split())
+    if not key or len(key.split()) > 8:
+        return None
+    for rx, kind in _SMALL_TALK:
+        if rx.match(key):
+            return {"chao": GREETING_REPLY, "cam_on": THANKS_REPLY, "gioi_thieu": HELP}[kind]
+    return None
 
 
 @dataclass
@@ -138,6 +165,10 @@ def build_plan(assistant: DocumentAssistant, model: str, turns: List[Turn], filt
     feature = FEATURE_OF_MODEL.get(model, "hoi_dap")
     if features is not None and feature not in features:
         return Plan(direct=_denied(feature))
+    asked_back = len(turns) > 1 and turns[-2].role == "assistant" and turns[-2].text.startswith(CLARIFY_MARKER)
+    reply = None if asked_back else small_talk(turns[-1].text)   # "ok" đáp câu hỏi lại thì để bộ hỏi lại xử lý
+    if reply is not None:
+        return Plan(direct=reply)
     notes: List[str] = []
     if clarifier is not None:
         clarified = clarifier.handle([(t.role, t.text) for t in turns], user=user, filters=filters)

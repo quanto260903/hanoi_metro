@@ -117,18 +117,33 @@ def build_context(evidence: Sequence[Evidence], budget_tokens: int) -> Tuple[str
 
 def cited_sources(body: str, sources: List[Source]) -> List[Source]:
     """
-    Nguồn được LLM trích [n]. Mô hình nhỏ hay quên ghi [n]: khi đó giữ các nguồn có nhiều từ/mã trùng với
-    câu trả lời (ít nhất một nửa mức trùng cao nhất), thay vì liệt kê cả những đoạn không dùng tới.
+    Nguồn được LLM trích [n]. Mô hình nhỏ hay quên ghi [n]: khi đó giữ các nguồn có từ/mã trùng với câu trả lời
+    (ít nhất một nửa mức trùng cao nhất). Không trích và không trùng gì (câu chào, "không có thông tin"…) → không liệt kê
+    nguồn nào: liệt kê đoạn không dùng tới khiến người đọc tưởng câu trả lời dựa trên chúng.
     """
     cited = {int(x) for x in re.findall(r"\[(\d+)\]", body)}
     if cited:
         return [s for s in sources if s.n in cited]
-    if len(sources) < 2:
-        return list(sources)
-    answer_terms = {t for t in content_terms(body) if len(t) > 2} | set(extract_codes(body))
-    overlap = [(len(answer_terms & ({t for t in content_terms(s.body)} | set(extract_codes(s.body)))), s) for s in sources]
-    best = max(n for n, _ in overlap)
-    return [s for n, s in overlap if n and n >= best / 2] or list(sources)
+    if _RX_NO_INFO.search(body):
+        return []
+    answer_terms = _distinctive_terms(body)
+    overlap = [(len(answer_terms & _distinctive_terms(s.body)), s) for s in sources]
+    best = max((n for n, _ in overlap), default=0)
+    return [s for n, s in overlap if n >= _MIN_OVERLAP and n >= best / 2]
+
+
+_RX_NO_INFO = re.compile(r"(?i)\b(?:không|chưa) (?:có|tìm thấy|đề cập)(?: \w+){0,3} thông tin\b|\bkhông tìm thấy\b|"
+                         r"\bkhông đề cập\b")
+_GENERIC_PAIRS = {"tài liệu", "liệu nội", "nội bộ", "thông tin", "văn bản", "hôm nay", "tra cứu", "trợ lý", "cung cấp"}
+_MIN_OVERLAP = 2
+
+
+def _distinctive_terms(text: str) -> set:
+    """Cụm 2 âm tiết liền nhau + mã/số hiệu: một âm tiết lẻ ("tài", "nội", "nay") văn bản nào cũng có, không đủ để
+    coi câu trả lời là dựa trên nguồn."""
+    words = content_terms(text)
+    pairs = {f"{a} {b}" for a, b in zip(words, words[1:])} - _GENERIC_PAIRS
+    return pairs | set(extract_codes(text))
 
 
 _RX_FACT = re.compile(r"\d{1,5}(?:[/.,:-]\d+)+|(?<![\d\[])\d{2,}(?![\d\]])|\b[A-ZĐ]{1,6}\d[A-Z0-9-]{2,}\b")

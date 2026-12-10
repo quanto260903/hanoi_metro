@@ -34,6 +34,9 @@ _RX_OPTION = re.compile(r"^(\d{1,2})\.\s+\*\*(.+?)\*\*\s*$", re.M)
 _RX_WORD = re.compile(r"[0-9A-Za-zÀ-ỹĐđ&\-]+")
 _LETTER = "0-9A-Za-zÀ-ỹĐđ"
 _SKIP_REPLIES = {"bo qua", "bo", "khong", "khong phai", "khong biet", "thoi", "skip"}
+# lời đáp xã giao: KHÔNG phải nghĩa của viết tắt ("XNVH2A là ok" lọt vào sổ chờ duyệt) → hỏi lại lần nữa
+_NOT_AN_ANSWER = {"ok", "oke", "okay", "uh", "um", "u", "vang", "da", "roi", "duoc", "dong y", "co", "chua", "cam on",
+                  "thanks", "chao", "xin chao", "hello", "hi", "hmm", "a", "uhm"}
 _RX_PICK = re.compile(r"(?:so|chon|phuong an|y)?\s*(\d{1,2})")
 _RX_LEAD = re.compile(r"^\s*(?:là|nghĩa là|tức là|viết tắt của|=|:|-)\s*", re.I)
 _MAX_MEANING = 120
@@ -301,6 +304,8 @@ class Clarifier:
         key = " ".join(alias_key(text).split())
         if key in _SKIP_REPLIES:
             return Resolution(term)
+        if key in _NOT_AN_ANSWER:
+            return None
         pick = _RX_PICK.fullmatch(key)
         if pick:
             n = int(pick.group(1))

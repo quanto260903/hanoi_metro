@@ -7,7 +7,7 @@ from src.text.abbrev import AbbreviationDictionary
 
 from conftest import FakeLLM, ROOT
 
-ABBREV = AbbreviationDictionary.load(ROOT / "data" / "dictionaries" / "synonym_dict.json")
+ABBREV = AbbreviationDictionary.load(ROOT / "tests" / "fixtures" / "synonym_dict.json")
 
 
 def _assistant(store, reply="Trả lời [1].", **cfg):
@@ -40,6 +40,11 @@ def test_uncited_answer_keeps_only_overlapping_sources():
     ]
     chosen = cited_sources("Thiết bị Cisco Switch N3K93180 bị hỏng tại tủ rack.", sources)
     assert [s.n for s in chosen] == [1]
+    assert cited_sources("Xin chào! Bạn cần mình giúp gì?", sources) == []           # không trích, không trùng
+    assert cited_sources("Xin chào!", sources[:1]) == [], "một nguồn duy nhất cũng không tự động được liệt kê"
+    # âm tiết chung ("tài liệu", "hôm nay") không đủ; câu "không có thông tin" không dựa trên nguồn nào
+    assert cited_sources("Tài liệu nội bộ được cung cấp không có thông tin về thời tiết hôm nay.", sources) == []
+    assert cited_sources("Xin chào! Tôi là trợ lý tài liệu nội bộ, bạn cần tra cứu gì?", sources) == []
 
 
 def test_unsupported_facts_flags_numbers_not_in_sources():

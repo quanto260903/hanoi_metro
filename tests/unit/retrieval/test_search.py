@@ -10,7 +10,7 @@ from src.text.abbrev import AbbreviationDictionary
 
 from conftest import ROOT
 
-ABBREV = AbbreviationDictionary.load(ROOT / "data" / "dictionaries" / "synonym_dict.json")
+ABBREV = AbbreviationDictionary.load(ROOT / "tests" / "fixtures" / "synonym_dict.json")
 CV_ID = "622bde1f7dbcca665917be569946d1cd"
 BB_ID = "e2311c730de842ef3c56314f98f4250e"
 

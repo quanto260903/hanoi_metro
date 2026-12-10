@@ -24,7 +24,7 @@ from src.text.abbrev import AbbreviationDictionary
 
 from conftest import ROOT, FakeLLM, ids, put
 KEY = "test-key"
-ABBREV = AbbreviationDictionary.load(ROOT / "data" / "dictionaries" / "synonym_dict.json")
+ABBREV = AbbreviationDictionary.load(ROOT / "tests" / "fixtures" / "synonym_dict.json")
 SYNONYMS = ROOT / "config" / "excel" / "ten_cot.yaml"
 MB = 1024 * 1024
 

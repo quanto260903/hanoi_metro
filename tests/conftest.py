@@ -20,7 +20,8 @@ PROCESSED = ROOT / "tests" / "fixtures" / "processed_md"  # đóng băng: không
 CV_916 = PROCESSED / "916.250926CV-VT&QLPT. Kế hoạch khảo sát hệ thống AFC.md"
 BB_DUY_TAN = PROCESSED / "Biên bản thiết bị DC ở Duy Tân.md"
 BB_ID = "e2311c730de842ef3c56314f98f4250e"  # doc_id của BB_DUY_TAN
-ABBREV = AbbreviationDictionary.load(ROOT / "data" / "dictionaries" / "synonym_dict.json")
+SYNONYM_DICT = ROOT / "tests" / "fixtures" / "synonym_dict.json"  # đóng băng: không phụ thuộc data/ (gitignore)
+ABBREV = AbbreviationDictionary.load(SYNONYM_DICT)
 KEY = "test-key"  # khóa API giả của cổng
 
 

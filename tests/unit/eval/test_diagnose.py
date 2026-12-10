@@ -51,3 +51,17 @@ def test_answer_ignoring_the_right_source_blames_the_llm_step(indexed_store):
 def test_saved_case_uses_bakeoff_format(indexed_store):
     case = diagnose(QUESTION, indexed_store, _engine(indexed_store), expected=[BB_ID]).as_case("cd-1")
     assert case == {"id": "cd-1", "type": "chan_doan", "question": QUESTION, "answers": [{"doc_id": BB_ID}]}
+
+
+def test_diagnosis_never_logs_or_stores_the_question(indexed_store, caplog, tmp_path, monkeypatch):
+    """Chẩn đoán chạy lại cả luồng hỏi đáp: câu hỏi không được lọt vào log (bất biến không ghi nội dung câu hỏi)."""
+    import logging
+    cwd = tmp_path / "thu_muc_lam_viec"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    secret = "Câu hỏi riêng tư về Cisco Switch N3K93180 ở Duy Tân"
+    with caplog.at_level(logging.DEBUG):
+        d = diagnose(secret, indexed_store, _engine(indexed_store), expected=[BB_ID])
+    assert d.question == secret
+    assert all("riêng tư" not in r.getMessage() for r in caplog.records)
+    assert list(cwd.iterdir()) == [], "không tự ghi tệp nào (chỉ --luu mới lưu câu hỏi)"

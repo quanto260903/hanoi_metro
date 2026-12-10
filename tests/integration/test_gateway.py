@@ -99,6 +99,33 @@ def test_short_follow_up_reuses_previous_question_for_search():
     assert search_query_for(prev + [Turn("user", "nó và 20/QĐ-ĐSHN khác nhau thế nào?")]).startswith("nó")
 
 
+@pytest.mark.parametrize("text", ["hello", "Xin chào!", "chào bạn nhé", "HI", "Cảm ơn bạn nhiều", "ok", "bạn là ai?",
+                                  "Bạn làm được gì"])
+def test_small_talk_is_answered_without_search_or_llm(indexed_store, text):
+    client, llm = _client(indexed_store, reply="Không được gọi [1].")
+    reply = _content(_ask(client, text))
+    assert llm.calls == [] and "**Nguồn:**" not in reply
+    assert ".pdf" not in reply                             # không trích văn bản nào
+
+
+def test_greeting_with_a_real_question_still_searches(indexed_store):
+    client, llm = _client(indexed_store)
+    reply = _content(_ask(client, "Chào bạn, thiết bị nào tại DC Duy Tân bị hỏng?"))
+    assert len(llm.calls) == 1 and "**Nguồn:**" in reply
+
+
+def test_answer_without_citation_or_overlap_lists_no_sources(indexed_store):
+    """LLM không trích [n] và câu trả lời không trùng từ nào với nguồn → không liệt kê nguồn (trước đây liệt kê tất cả)."""
+    client, llm = _client(indexed_store, reply="Rất tiếc, mình chưa hiểu ý bạn, bạn nói rõ hơn được không?")
+    reply = _content(_ask(client, "Thiết bị nào tại DC Duy Tân bị hỏng?"))
+    assert len(llm.calls) == 1 and "**Nguồn:**" not in reply
+    # câu trả lời thật quên ghi [n]: vẫn giữ đúng nguồn có nội dung trùng, không kéo theo văn bản không liên quan
+    client, _ = _client(indexed_store, reply="Theo biên bản kiểm đếm thiết bị ngày 9/10/2026 tại Trung tâm dữ liệu "
+                                             "DC số 17 Duy Tân, các thiết bị đã được kiểm đếm.")
+    reply = _content(_ask(client, "Thiết bị nào tại DC Duy Tân bị hỏng?"))
+    assert "Biên bản thiết bị DC ở Duy Tân.pdf" in reply and "916.250926" not in reply
+
+
 def test_help_message_without_llm(indexed_store):
     client, llm = _client(indexed_store)
     assert "/tomtat" in _content(_ask(client, "/help")) and llm.calls == []

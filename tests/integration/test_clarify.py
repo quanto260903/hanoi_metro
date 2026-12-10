@@ -19,7 +19,7 @@ from src.text.abbrev import AbbreviationDictionary
 from conftest import ROOT, FakeLLM, ids, put
 
 KEY = "test-key"
-ABBREV = AbbreviationDictionary.load(ROOT / "data" / "dictionaries" / "synonym_dict.json")
+ABBREV = AbbreviationDictionary.load(ROOT / "tests" / "fixtures" / "synonym_dict.json")
 QUESTION = "Tìm cho tôi thông tin văn bản của XNVH2A"
 
 
@@ -133,6 +133,10 @@ def test_unusable_short_reply_repeats_question(mapped, clarifier, review):
     ask = _chat(client, ("user", QUESTION))
     assert _chat(client, ("user", QUESTION), ("assistant", ask), ("user", "7")) == ask
     assert llm.calls == [] and review.items() == []
+    # "ok", "vâng"… khi đang được hỏi lại: không phải nghĩa của viết tắt, cũng không bị coi là lời chào → hỏi lại
+    for reply in ("ok", "Vâng", "cảm ơn"):
+        assert _chat(client, ("user", QUESTION), ("assistant", ask), ("user", reply)) == ask, reply
+    assert review.items() == [], "lời đáp xã giao không được ghi vào sổ chờ duyệt"
 
 
 def test_known_names_codes_and_corpus_words_are_not_asked(mapped, clarifier):
@@ -148,7 +152,7 @@ def test_corpus_check_respects_what_the_user_may_see(mapped, clarifier):
 
 def test_approved_meaning_is_written_to_dictionary_and_loads(tmp_path):
     path = tmp_path / "synonym_dict.json"
-    path.write_text((ROOT / "data" / "dictionaries" / "synonym_dict.json").read_text(encoding="utf-8"), encoding="utf-8")
+    path.write_text((ROOT / "tests" / "fixtures" / "synonym_dict.json").read_text(encoding="utf-8"), encoding="utf-8")
     before = len(json.loads(path.read_text(encoding="utf-8"))["entries"])
     AbbreviationDictionary.add_approved(path, "PTQX", "phần mềm theo dõi quãng xe")
     AbbreviationDictionary.add_approved(path, "XN", "xí nghiệp")          # mục có sẵn chưa duyệt → duyệt
@@ -225,3 +229,36 @@ def test_serial_numbers_are_codes_not_abbreviations():
     from src.map.clarify import looks_abbreviation
     assert not looks_abbreviation("N3K93180") and not looks_abbreviation("SN2024001")
     assert looks_abbreviation("XNVH2A") and looks_abbreviation("TTDHVK7") and looks_abbreviation("PKT")
+
+
+class _RecordingVector:
+    """Nhánh vector giả: ghi lại mọi lượt gọi."""
+    name = "vector"
+
+    def __init__(self):
+        self.calls = []
+
+    def search(self, query, filters, k):
+        self.calls.append(query.text)
+        return []
+
+    def index(self, doc, chunks):
+        pass
+
+
+def test_abbreviation_lookup_never_uses_the_vector_branch(mapped, review):
+    """Bất biến: tra viết tắt chỉ dùng khóa chính xác (bộ nhớ / SQL); vector chỉ dùng ở bước tìm, khi đã biết nghĩa."""
+    vector = _RecordingVector()
+    entity_map = EntityMap(mapped)
+    clarifier = Clarifier(entity_map, mapped, ABBREV, review, ignore=["PDF"])
+    engine = SearchEngine(mapped, [vector, mapped], ABBREV, entity_map=entity_map)
+    assistant = DocumentAssistant(engine, mapped, FakeLLM("Trả lời [1]."), AgentConfig(),
+                                  outbound_guard=Blocklist(set()).assert_allowed)
+    client = TestClient(create_app(lambda: assistant, KEY, clarifier=clarifier))
+    ask = _chat(client, ("user", QUESTION))
+    assert ask.startswith(MARKER) and vector.calls == [], "hỏi lại (từ lạ) không được chạm nhánh vector"
+    for text in ("Văn bản của XN2A", "Hệ thống AFC", "mã KTX9 ở đâu", "hệ thống QZM7"):   # tên, từ điển, có trong kho
+        clarifier.handle([("user", text)], filters=Filters(max_muc_mat=9))
+    assert vector.calls == []
+    _chat(client, ("user", QUESTION), ("assistant", ask), ("user", "1"))
+    assert vector.calls, "sau khi đã hiểu nghĩa, bước tìm (Bước 5) mới dùng vector"
