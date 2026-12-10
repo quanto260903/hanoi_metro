@@ -36,8 +36,10 @@ from starlette.routing import Route
 from src.access.policy import AccessPolicy, PolicySource, Principal
 from src.access.registration import CHO_DUYET, COMMANDS, Registrations, handle_command, status_text
 from src.agent.assistant import DocumentAssistant, Plan
+from src.agent.draft import build_docx, file_name
 from src.agent.errors import user_message
-from src.agent.intent import TOM_TAT, TRA_CUU, detect, draft_topic
+from src.agent.intent import TOM_TAT, TRA_CUU, detect, draft_topic, is_revision
+from src.agent.revise import parse_draft
 from src.agent.prompts import OUT_OF_SCOPE_REPLY
 from src.agent.relations import REFERS_BACK
 from src.config import settings
@@ -240,6 +242,9 @@ def _dispatch(assistant: DocumentAssistant, model: str, feature: str, turns: Lis
         answered = summary_reply(assistant, turns[-2].text, text, filters)
         if answered is not None:
             return answered
+    revised = _revision(assistant, model, turns, filters, features)
+    if revised is not None:
+        return revised
     command = re.match(r"^/(\w+)\s*(.*)$", text, re.S)
     if command:
         name, rest = command.group(1).lower(), command.group(2).strip()
@@ -271,6 +276,23 @@ def _dispatch(assistant: DocumentAssistant, model: str, feature: str, turns: Lis
         if routed is not None:
             return routed
     return assistant.plan_ask(text, filters, history=history_text(turns), search_query=search_query_for(turns))
+
+
+def _revision(assistant: DocumentAssistant, model: str, turns: List[Turn], filters: Optional[Filters],
+              features: Optional[FrozenSet[str]]) -> Optional[Plan]:
+    """Lượt trước là bản dự thảo và câu hiện tại nhờ sửa ("thêm phần kinh phí", "rút gọn mục 2") → sửa tiếp bản đó
+    (src/agent/revise.py); None = không phải yêu cầu sửa. Câu hỏi sau bản dự thảo ("kinh phí năm 2025 là bao nhiêu") vẫn
+    đi tra cứu."""
+    if not assistant.cfg.intent_router or model == "hanoi-metro-tom-tat" or len(turns) < 2 or turns[-2].role != "assistant":
+        return None
+    if not is_revision(turns[-1].text):
+        return None
+    draft = parse_draft(turns[-2].text, assistant.cfg.organization)
+    if draft is None or not draft.body:
+        return None
+    if features is not None and "soan_thao" not in features:
+        return Plan(direct=_denied("soan_thao"))
+    return assistant.plan_revise(draft, turns[-1].text, filters)
 
 
 def _routed(assistant: DocumentAssistant, turns: List[Turn], filters: Optional[Filters],
@@ -346,6 +368,23 @@ class FileFeatures:
 
 
 Reply = Callable[[List[str]], Iterator[str]]             # nhận danh sách doc_id đã dùng (bổ sung dần, để ghi nhật ký)
+
+
+def with_word_file(plan: Plan, ff: Optional[FileFeatures], user: str) -> Plan:
+    """Bản soạn thảo: sau khi LLM viết xong, ghi bản Word theo thể thức Nghị định 30 (src/agent/draft.py) vào kho file tạm
+    của người hỏi và nối liên kết tải về (ký theo người dùng, có hạn). Không bật file (UPLOAD_DIR / khóa ký) → giữ nguyên."""
+    if plan.draft is None or not plan.system or ff is None or ff.links is None:
+        return plan
+    form, base = plan.draft, plan.tail
+
+    def tail(body: str, cited) -> str:
+        out = base(body, cited) if base else ""
+        name = file_name(form)
+        fid = ff.store.put(user, name, build_docx(form, body))
+        return f"{out}\n\n**Tải bản Word (thể thức Nghị định 30):** [{name}]({ff.links.url(fid, name, user)})"
+
+    plan.tail = tail
+    return plan
 
 
 def _text(text: str) -> Reply:
@@ -553,7 +592,8 @@ def create_app(assistant_factory, api_key: str, links: Optional[DocumentLinks] =
                     if pol.enabled:
                         access_log.write(principal, model, used, "tep")
                     return
-                plan = build_plan(assistant, model, turns, filters, features, clarifier, email)
+                plan = with_word_file(build_plan(assistant, model, turns, filters, features, clarifier, email),
+                                      files, principal.user_key)
                 if pol.enabled:
                     access_log.write(principal, model, plan.doc_ids, "ok")
                 yield from assistant.run_stream(plan)

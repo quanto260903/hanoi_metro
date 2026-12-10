@@ -100,7 +100,7 @@ vector: đo 10/12 so nghĩa cả câu chỉ đúng 47/59 ("Tìm tờ trình về
 chuyển vẫn qua bộ định tuyến phạm vi ("viết bài thơ" → từ chối). "Tóm tắt giúp tôi"/"tóm tắt văn bản đó" → số hiệu đầu tiên
 trong câu trả lời trước (`summary_ref`), không có thì hỏi lại (`ASK_WHICH_DOCUMENT`). Đo: `python -m src.eval.intent_eval
 [--pham-vi]` (59/59 câu có nhãn – Claude tự viết, cần câu thật; 0/206 câu tra cứu bị chuyển nhầm). Lượt nối tiếp sau bản dự
-thảo ("thêm phần kinh phí") chưa được hiểu là sửa dự thảo: đi tra cứu.
+thảo ("thêm phần kinh phí") là sửa tiếp dự thảo (xem mục soạn thảo bên dưới).
 
 **Tóm tắt qua gateway** (`src/gateway/summary.py`, dùng cho `/tomtat`, model tóm tắt và câu nhờ tự nhiên): yêu cầu chỉ có
 mô tả → tin `**Chọn văn bản cần tóm tắt:**` liệt kê tối đa `SUMMARY_PICK_CANDIDATES` văn bản (lọc quyền), người dùng trả số
@@ -109,6 +109,19 @@ giữ trạng thái: dòng `Mã xử lý: \`tomtat s=… d=<doc_id>\`` trong tin
 `DocRecord.pending_pages` (frontmatter `pending_api_pages`) → ghi chú "còn N trang scan chưa đọc"; kho đã lập chỉ mục ghi
 bù bằng `python -m src.cli trang-cho [--dir data/corpus_md]` (chỉ sửa metadata SQLite). **Bẫy:** `plan_summarize` văn bản
 dài gọi LLM cho từng phần NGAY khi dựng plan – thử `build_plan` với văn bản dài là tốn phí thật.
+
+**Soạn thảo theo văn bản mẫu, bản Word, sửa tiếp** (`plan_report`, `plan_revise`):
+- Mẫu (`src/agent/templates.py`): `find_templates` lọc cứng loại (TTr/CV/BC), ưu tiên `huong_vb=di`, chỉ văn bản
+  `pending_pages=0` và ≤ `REPORT_TEMPLATE_MAX_PAGES`, luôn mang `Filters` quyền của người hỏi; `skeleton` rút mở đầu / đề
+  mục + câu đầu / kết thúc bằng code, bỏ thể thức và chữ ký, che số (`mask_numbers`). Mẫu vào `extra_doc_ids` (qua bộ chặn
+  tài liệu mật) và khối "Văn bản mẫu tham khảo bố cục". `tong_hop` không dùng mẫu.
+- Word (`src/agent/draft.py`, zipfile + XML, không cần python-docx): `build_docx(DraftForm, body)` theo NĐ30; gateway
+  `with_word_file` bọc `plan.tail`, ghi vào `UploadStore` của người hỏi, nối liên kết `/tep/...` (chỉ khi có `FileLinks`).
+  Bỏ [n], tô vàng "[cần bổ sung…]". Đã mở thử bằng Word (10/12).
+- Sửa tiếp (`src/agent/revise.py`, `_revision` trong gateway): lượt trước chứa `DRAFT_NOTE` + câu mở đầu bằng động từ sửa
+  (`is_revision`, không có từ để hỏi) → `parse_draft` tách đầu/nội dung/cuối/nguồn; chỉ phần nội dung gửi LLM
+  (`REVISE_SYSTEM`); yêu cầu thêm nội dung (`adds_content`) mới tìm tài liệu, đánh số tiếp `last_citation + 1`; khối
+  "Tài liệu bổ sung" gộp qua các lần sửa. Thử: `tests/integration/test_draft_flow.py`.
 
 **Rẽ nhánh câu hỏi nhiệm vụ** (`src/agent/tasks.py`, `DocumentAssistant.plan_tasks`): câu "nhiệm vụ/việc được giao cho
 <phòng> <tháng/năm>" không đi tìm đoạn văn mà truy vấn thẳng bảng `doc_tasks` (`SQLiteStore.tasks_query`, có lọc quyền),

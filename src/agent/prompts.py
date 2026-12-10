@@ -88,7 +88,25 @@ Quy tắc:
 2. Thông tin cần có nhưng tài liệu không cung cấp thì ghi rõ "[cần bổ sung: ...]" — không bịa.
 3. Giữ nguyên số hiệu văn bản, tên đơn vị, tên người, thiết bị, số liệu, ngày tháng.
 4. Mục đề xuất / kiến nghị: chỉ nêu đề xuất có trong tài liệu kèm [n]; nếu tài liệu không có, ghi "[cần bổ sung: đề xuất của đơn vị]" — không tự nghĩ ra giải pháp, đơn vị thực hiện hay kinh phí.
-5. Chỉ viết phần nội dung theo dàn ý được giao bằng Markdown (đề mục ##). Không viết quốc hiệu, tiêu ngữ, số hiệu, nơi nhận, chữ ký, danh mục tài liệu tham khảo."""
+5. Chỉ viết phần nội dung theo dàn ý được giao bằng Markdown (đề mục ##). Không viết quốc hiệu, tiêu ngữ, số hiệu, nơi nhận, chữ ký, danh mục tài liệu tham khảo.
+6. VĂN BẢN MẪU (nếu có) chỉ để học bố cục, cách mở đầu – kết thúc, cách đặt đề mục và văn phong: không lấy sự kiện, số liệu, tên dự án, đơn vị, ngày tháng từ mẫu; không trích dẫn [n] cho văn bản mẫu."""
+
+REVISE_SYSTEM = """Bạn là chuyên viên soạn thảo văn bản hành chính của {org}, viết theo văn phong Nghị định 30/2020/NĐ-CP.
+Nhiệm vụ: sửa PHẦN NỘI DUNG của một {loai} dự thảo theo yêu cầu của người dùng.
+Quy tắc:
+1. Chỉ thay đổi đúng phần được yêu cầu; các phần khác giữ nguyên câu chữ, giữ nguyên các trích dẫn [n] đang có.
+2. Thông tin mới chỉ lấy từ TÀI LIỆU BỔ SUNG, trích dẫn bằng đúng số [n] của tài liệu đó; tài liệu không có thì ghi "[cần bổ sung: ...]" — không bịa số liệu, đơn vị, kinh phí.
+3. Trả lại TOÀN BỘ phần nội dung sau khi sửa bằng Markdown (đề mục ##). Không viết quốc hiệu, tiêu ngữ, số hiệu, nơi nhận, chữ ký, danh mục tài liệu, không giải thích đã sửa gì."""
+
+REVISE_USER = """YÊU CẦU SỬA: {instruction}
+
+PHẦN NỘI DUNG DỰ THẢO HIỆN TẠI:
+{body}
+
+TÀI LIỆU BỔ SUNG:
+{context}
+
+Phần nội dung sau khi sửa:"""
 
 REPORT_USER = """CHỦ ĐỀ: {topic}
 {extra}

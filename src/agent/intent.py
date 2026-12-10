@@ -86,6 +86,29 @@ def detect(text: str) -> Intent:
     return Intent(TRA_CUU)
 
 
+# Động từ sửa văn bản. Dạng bỏ dấu nhiều nghĩa ("bo" = bỏ / bộ, "thay" = thay / thấy, "doi" = đổi / đội, "dien" = điền /
+# điện…) chỉ tính khi đi cùng chữ đặc trưng của việc sửa ("bỏ đoạn", "thay bằng", "đổi thành", "điền vào").
+_REVISE = re.compile(_POLITE + r"(?:them|bo sung|sua|chinh|chinh sua|dieu chinh|xoa|luoc bo|viet lai|soan lai|lam lai|"
+                     r"rut gon|rut ngan|ngan gon|ngan lai|chi tiet hon|mo rong|nhan manh|ghi ro|neu ro|cap nhat|"
+                     r"trinh bay lai|sap xep lai|"
+                     r"bo (?:di|phan|doan|muc|cau|y|bot|het|noi dung|dong)|thay (?:bang|the|cho|vao)|"
+                     r"doi (?:lai|thanh|sang|ten|tieu de|cach|giong)|dua (?:them|vao|ra|len)|"
+                     r"chuyen (?:sang|thanh|len|xuong|doan|muc)|tach (?:rieng|thanh|ra)|gop (?:lai|chung|thanh)|"
+                     r"dien (?:vao|them|so))\b")
+# yêu cầu sửa có thêm nội dung → tìm tài liệu bổ sung; sửa câu chữ / bố cục thì không
+_ADDS_CONTENT = re.compile(r"\b(?:them|bo sung|mo rong|chi tiet|ghi ro|neu ro|cap nhat|dua (?:them|vao)|dien)\b")
+
+
+def is_revision(text: str) -> bool:
+    """Câu nhờ sửa bản dự thảo vừa soạn (chỉ xét khi lượt trước là dự thảo): mở đầu bằng động từ sửa, không phải câu hỏi."""
+    key = fold(" ".join(text.split()))
+    return bool(_REVISE.match(key)) and not _QUESTION.search(key)
+
+
+def adds_content(text: str) -> bool:
+    return bool(_ADDS_CONTENT.search(fold(text)))
+
+
 def _requested(key: str, words: str) -> bool:
     """Lời nhờ đầu câu có chữ xin ("tôi cần", "muốn", "cho tôi"), để danh từ đứng đầu ("bản tóm tắt", "một tờ trình") được
     hiểu là thứ được yêu cầu chứ không phải chủ ngữ của câu hỏi ("Bản tóm tắt dự án nằm ở đâu")."""

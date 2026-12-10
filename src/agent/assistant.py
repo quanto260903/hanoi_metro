@@ -15,7 +15,11 @@ from datetime import date
 from typing import Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
 from src.agent import prompts
+from src.agent.draft import DRAFT_NOTE, DraftForm
+from src.agent.intent import adds_content
 from src.agent.llm import ChatModel
+from src.agent.revise import ADDED_TITLE, ParsedDraft
+from src.agent.templates import find_templates, mask_numbers, skeleton
 from src.config import AgentConfig
 from src.indexing.enrich import document_warnings
 from src.indexing.models import Chunk, DocRecord
@@ -76,10 +80,11 @@ def format_pages(pages: Sequence[int]) -> str:
     return ", ".join(out)
 
 
-def build_context(evidence: Sequence[Evidence], budget_tokens: int) -> Tuple[str, List[Source]]:
+def build_context(evidence: Sequence[Evidence], budget_tokens: int, start: int = 1) -> Tuple[str, List[Source]]:
     """
     Đánh số [n] theo VĂN BẢN: nhiều đoạn của cùng một văn bản (vd. mục 4, 5, 6 của một quyết định) dùng chung một số,
     nguồn gộp các trang, nên danh sách nguồn không lặp một văn bản nhiều lần. Ưu tiên mục cha, không lặp mục cha.
+    start: số đầu tiên (sửa dự thảo: tài liệu bổ sung đánh số tiếp sau trích dẫn đã có).
     """
     parts: List[str] = []
     sources: List[Source] = []
@@ -107,7 +112,7 @@ def build_context(evidence: Sequence[Evidence], budget_tokens: int) -> Tuple[str
             src.citation = ev.citation.rsplit(", trang ", 1)[0] + f", trang {src.pages}"
             src.body += "\n\n" + body
         else:
-            src = Source(len(sources) + 1, ev.citation, ev.doc.doc_id, ev.chunk.chunk_id, ev.doc.source_file, ev.pages, body,
+            src = Source(len(sources) + start, ev.citation, ev.doc.doc_id, ev.chunk.chunk_id, ev.doc.source_file, ev.pages, body,
                          anchor=ev.pages)
             by_doc[ev.doc.doc_id] = (src, set(span))
             sources.append(src)
@@ -610,20 +615,87 @@ class DocumentAssistant:
         if not evidence:
             return Plan(direct=f"Không tìm thấy tài liệu nội bộ liên quan đến chủ đề '{topic}' để soạn {spec['ten'].lower() or 'công văn'}.", notes=notes)
 
-        context, sources = build_context(evidence, self.cfg.context_budget_tokens)
+        examples, example_text = self._report_templates(report_type, topic, filters)
+        context, sources = build_context(evidence, self.cfg.context_budget_tokens - approx_tokens(example_text))
         extra = "\n".join(x for x in (
             f"Kính gửi: {recipient}" if recipient else "",
             f"Đơn vị soạn thảo: {unit}" if unit else "",
             f"Yêu cầu thêm: {instructions}" if instructions else "",
         ) if x)
+        outline = "\n".join(spec["muc"])
+        if example_text:
+            outline = (f"Theo bố cục của VĂN BẢN MẪU bên dưới (thứ tự phần, cách đặt đề mục, câu mở đầu và kết thúc) nếu "
+                       f"phù hợp với chủ đề; nếu không phù hợp, dùng dàn ý:\n{outline}\n\n{example_text}")
         head, foot = self._form_parts(report_type, spec, topic, recipient, unit)
+        example_sources = [self._doc_source(d) for d in examples]
+
+        def tail(body: str, cited: List[Source]) -> str:
+            refs = sources_block(cited, "Tài liệu tham khảo (nội bộ)", self.linker)
+            shown = "\n".join(f"- {cite_text(s, self.linker)}" for s in example_sources)
+            return f"{foot}\n\n{refs}" + (f"\n\n**Văn bản mẫu tham khảo bố cục:**\n{shown}" if shown else "")
+
         return Plan(
             head=head,
             system=prompts.REPORT_SYSTEM.format(org=self.cfg.organization, loai=(spec["ten"] or "công văn").lower()),
-            user=prompts.REPORT_USER.format(topic=topic, extra=extra, outline="\n".join(spec["muc"]), context=context),
-            context=context, sources=sources, notes=notes,
-            tail=lambda body, cited: f"{foot}\n\n{sources_block(cited, 'Tài liệu tham khảo (nội bộ)', self.linker)}",
+            user=prompts.REPORT_USER.format(topic=topic, extra=extra, outline=outline, context=context),
+            context=context, sources=sources, notes=notes, tail=tail,
+            extra_doc_ids=[d.doc_id for d in examples],        # văn bản mẫu cũng rời máy chủ: qua bộ chặn tài liệu mật
+            draft=DraftForm(report_type, spec["ten"], spec["ky_hieu"], topic, recipient, unit, self.cfg.organization),
         )
+
+    def plan_revise(self, draft: ParsedDraft, instruction: str, filters: Optional[Filters] = None) -> "Plan":
+        """Sửa phần nội dung của bản dự thảo lượt trước (src/agent/revise.py). Yêu cầu thêm nội dung → tìm tài liệu bổ sung
+        trong phạm vi xem của người hỏi, đánh số tiếp sau [n] cũ; phần thể thức và danh mục nguồn cũ giữ nguyên."""
+        form = draft.form
+        notes: List[str] = []
+        context, sources = "", []
+        if adds_content(instruction):
+            res = self.engine.search(f"{form.topic} {instruction}".strip(), filters, k=8)
+            notes.extend(f"Nhánh tìm kiếm '{b}' đang lỗi." for b in res.degraded)
+            budget = self.cfg.context_budget_tokens - approx_tokens(draft.body)
+            if res.evidence and budget > 300:
+                context, sources = build_context(res.evidence, budget, start=draft.last_citation + 1)
+        name = (form.name or "công văn").lower()
+
+        def tail(body: str, cited: List[Source]) -> str:
+            new = sources_block(cited, ADDED_TITLE, self.linker)
+            added = draft.added + new[new.index("\n"):] if draft.added and new else draft.added or new
+            blocks = [b for b in (draft.refs, added, draft.examples) if b]
+            return draft.foot + "".join(f"\n\n{b}" for b in blocks)
+
+        return Plan(
+            head=draft.head,
+            system=prompts.REVISE_SYSTEM.format(org=self.cfg.organization, loai=name),
+            user=prompts.REVISE_USER.format(instruction=instruction, body=draft.body,
+                                            context=context or "(không có – chỉ sửa câu chữ, bố cục theo yêu cầu)"),
+            context=f"{draft.body}\n\n{context}", sources=sources, notes=notes, tail=tail,
+            extra_doc_ids=draft.doc_ids, draft=form,
+        )
+
+    def _report_templates(self, report_type: str, topic: str, filters: Optional[Filters]) -> Tuple[List[DocRecord], str]:
+        """Văn bản mẫu cùng loại (src/agent/templates.py) và khung đã che số của chúng, trong ngân sách token."""
+        limit = self.cfg.report_templates
+        if limit <= 0:
+            return [], ""
+        docs = find_templates(self.engine, self.store, report_type, topic, filters, limit, self.cfg.report_template_max_pages)
+        per_doc = self.cfg.report_template_tokens // max(len(docs), 1)
+        kept, blocks = [], []
+        for i, doc in enumerate(docs, start=1):
+            text = skeleton(self.store.get_document_chunks(doc.doc_id), per_doc)
+            if text:
+                kept.append(doc)
+                name = " – ".join(x for x in (f"{doc.loai_vb} {doc.so_hieu}".strip(), doc.trich_yeu or doc.title) if x)
+                blocks.append(f"--- Mẫu {len(kept)}: {mask_numbers(name)}\n{text}")
+        if not blocks:
+            return [], ""
+        return kept, ("VĂN BẢN MẪU (cùng loại, số liệu đã che bằng …; chỉ học bố cục và văn phong, KHÔNG lấy sự kiện, "
+                      "số liệu, tên dự án, đơn vị hay ngày tháng từ đây):\n" + "\n\n".join(blocks))
+
+    @staticmethod
+    def _doc_source(doc: DocRecord) -> Source:
+        pages = f"trang 1–{doc.total_pages}" if doc.total_pages > 1 else "trang 1"
+        label = f"{doc.so_hieu + ' – ' if doc.so_hieu else ''}{doc.source_file}, {pages}"
+        return Source(0, label, doc.doc_id, "", doc.source_file, pages)
 
     def draft_report(self, topic: str, report_type: str = "bao_cao", doc_refs: Optional[Sequence[str]] = None,
                      recipient: str = "", unit: str = "", instructions: str = "", filters: Optional[Filters] = None) -> Answer:
@@ -632,7 +704,7 @@ class DocumentAssistant:
     def _form_parts(self, report_type: str, spec: Dict, topic: str, recipient: str, unit: str) -> Tuple[str, str]:
         """Khối thể thức Nghị định 30 (phần trước và sau nội dung): cơ quan, quốc hiệu – tiêu ngữ, số ký hiệu, nơi nhận, chữ ký."""
         if report_type == "tong_hop":
-            return f"# {spec['ten']}\n**{topic}**\n\n", ""
+            return f"# {spec['ten']}\n**{topic}**\n\n", f"\n\n{DRAFT_NOTE}"
         unit_name = unit or "[TÊN ĐƠN VỊ SOẠN THẢO]"
         today = date.today()
         so = f"Số: …/{spec['ky_hieu']}-[viết tắt đơn vị]"
@@ -653,7 +725,7 @@ class DocumentAssistant:
             "| **Nơi nhận:**<br>- Như trên;<br>- Lưu: VT, " + (unit or "[đơn vị]") + ". | **[CHỨC VỤ NGƯỜI KÝ]**<br><br>*(Ký, ghi rõ họ tên)* |",
             "|:---|:---:|",
             "",
-            "> *Dự thảo do trợ lý AI soạn từ tài liệu nội bộ; cán bộ soạn thảo kiểm tra số liệu, bổ sung các mục [cần bổ sung] trước khi trình ký.*",
+            DRAFT_NOTE,
         ]
         return "\n".join(head) + "\n", "\n".join(foot)
 
@@ -672,6 +744,7 @@ class Plan:
     tail: Optional[Callable[[str, List[Source]], str]] = None
     extra_doc_ids: List[str] = field(default_factory=list)
     fixed_sources: List[Source] = field(default_factory=list)
+    draft: Optional["DraftForm"] = None                # bản soạn thảo: thông tin thể thức để xuất .docx
 
     @property
     def doc_ids(self) -> List[str]:

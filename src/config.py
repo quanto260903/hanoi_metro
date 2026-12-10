@@ -363,6 +363,19 @@ class AgentConfig(BaseModel):
         default_factory=lambda: int(os.getenv("SUMMARY_CONFIRM_CALLS", "5")),
         description="Văn bản cần nhiều lượt gọi LLM hơn số này mới tóm tắt được → hỏi xác nhận trước; 0 = không hỏi"
     )
+    report_templates: int = Field(
+        default_factory=lambda: int(os.getenv("REPORT_TEMPLATES", "2")),
+        description="Soạn thảo: số văn bản mẫu cùng loại (tờ trình / công văn / báo cáo) lấy trong kho để LLM học bố cục, "
+                    "văn phong (src/agent/templates.py); 0 = không dùng mẫu như trước"
+    )
+    report_template_tokens: int = Field(
+        default_factory=lambda: int(os.getenv("REPORT_TEMPLATE_TOKENS", "1400")),
+        description="Tổng token khung văn bản mẫu đưa vào prompt soạn thảo (trừ vào AGENT_CONTEXT_BUDGET_TOKENS)"
+    )
+    report_template_max_pages: int = Field(
+        default_factory=lambda: int(os.getenv("REPORT_TEMPLATE_MAX_PAGES", "15")),
+        description="Chỉ chọn văn bản mẫu không dài hơn số trang này (văn bản dài thường là hồ sơ, phụ lục)"
+    )
     intent_router: bool = Field(
         default_factory=lambda: os.getenv("INTENT_ROUTER", "on").lower() not in ("off", "0", "false"),
         description="Model hỏi đáp tự nhận ra câu yêu cầu tóm tắt / soạn thảo (không cần gõ /tomtat, /baocao); "
