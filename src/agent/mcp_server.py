@@ -5,19 +5,30 @@ Hanoi Metro AI Agent - MCP Server cho LibreChat.
 Chạy:  python -m src.agent.mcp_server              (streamable-http, MCP_HOST:MCP_PORT/mcp)
        python -m src.agent.mcp_server --stdio
 Lỗi trả về người dùng là thông báo đã kiểm soát (không lộ exception, đường dẫn, câu truy vấn nội bộ).
+
+Phân quyền (ACCESS_CONTROL=on): LibreChat gửi email người đăng nhập qua header ACCESS_USER_HEADER
+("{{LIBRECHAT_USER_EMAIL}}", LibreChat tự mở kết nối riêng cho từng người khi header có biến người dùng) kèm
+"Authorization: Bearer <MCP_API_KEY>". Header email chỉ được tin khi khóa đúng; mọi công cụ chạy với Filters quyền
+của người đó và chức năng vai trò cho phép, giống gateway. stdio không có header → khóa.
 """
 
 import argparse
+import functools
+import hmac
 import logging
-from typing import Callable, List, Literal, Optional, TypeVar
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Callable, List, Literal, Mapping, Optional, Tuple, TypeVar
 
 import anyio
-from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 
+from src.access.policy import AccessPolicy, PolicySource, Principal
 from src.agent.assistant import Answer, format_listing
 from src.agent.errors import user_message
 from src.config import settings
+from src.gateway.server import NOT_REGISTERED, AccessLog
 from src.runtime import build_runtime
 from src.store.base import Filters
 
@@ -52,18 +63,79 @@ def _render(answer: Answer) -> str:
 
 MCP_LOCKED = ("Công cụ tra cứu tài liệu qua MCP đang khóa vì hệ thống đã bật phân quyền theo phòng ban "
               "(MCP chưa nhận diện người dùng). Hãy dùng trợ lý \"Hỏi đáp tài liệu Hanoi Metro\" trong LibreChat.")
+MCP_UNTRUSTED = ("Công cụ tra cứu tài liệu từ chối yêu cầu: thiếu hoặc sai khóa xác thực MCP. Quản trị cần đặt header "
+                 "Authorization cho máy chủ MCP này trong librechat.yaml.")
+MCP_NO_USER = ("Công cụ tra cứu tài liệu không nhận được email người dùng nên không thể xác định quyền xem. Quản trị cần "
+               "đặt header email người dùng ({{LIBRECHAT_USER_EMAIL}}) cho máy chủ MCP này trong librechat.yaml.")
+FEATURE_DENIED = "Vai trò của bạn chưa được dùng chức năng này. Liên hệ quản trị hệ thống nếu cần."
+
+TOOL_FEATURE = {"search_documents": "hoi_dap", "ask_documents": "hoi_dap", "read_document": "hoi_dap",
+                "summarize_document": "tom_tat", "draft_report": "soan_thao", "list_documents": "liet_ke"}
 
 
-def clarify_request(*texts: str) -> str:
+def _project_path(value: str) -> Path:
+    path = Path(value)
+    return path if path.is_absolute() else settings.project_root / path
+
+
+@functools.lru_cache(maxsize=1)
+def _policy_source() -> PolicySource:
+    return PolicySource(_project_path(settings.agent.access_config_dir), settings.agent.access_control)
+
+
+def current_policy() -> AccessPolicy:
+    """Bảng phân quyền hiện hành (tự nạp lại khi file cấu hình đổi, như gateway)."""
+    return _policy_source().get()
+
+
+@functools.lru_cache(maxsize=1)
+def access_log() -> AccessLog:
+    return AccessLog(_project_path(settings.agent.access_log))
+
+
+@dataclass(frozen=True)
+class Caller:
+    principal: Optional[Principal] = None     # None khi tắt phân quyền (không giới hạn)
+    refusal: str = ""                          # khác rỗng: không chạy công cụ, trả câu này
+
+
+def identify(headers: Optional[Mapping[str, str]]) -> Caller:
+    """Người gọi từ header HTTP. Khi bật phân quyền: không có header (stdio), sai khóa hay thiếu email → từ chối."""
+    cfg = settings.agent
+    if not cfg.access_control:
+        return Caller()
+    if headers is None:
+        return Caller(refusal=MCP_LOCKED)
+    auth = headers.get("authorization", "")
+    token = auth[7:] if auth.lower().startswith("bearer ") else ""
+    if not cfg.mcp_api_key or not hmac.compare_digest(token.encode(), cfg.mcp_api_key.encode()):
+        return Caller(refusal=MCP_UNTRUSTED)
+    email = headers.get(cfg.access_user_header.lower(), "").strip().lower()
+    if not email or "{{" in email:            # LibreChat chưa thay biến → không rõ người dùng
+        return Caller(refusal=MCP_NO_USER)
+    principal = current_policy().resolve(email)
+    if not principal.features:
+        return Caller(principal, NOT_REGISTERED)
+    return Caller(principal)
+
+
+def _headers(ctx: Optional[Context]) -> Optional[Mapping[str, str]]:
+    try:
+        return ctx.headers if ctx is not None else None
+    except (LookupError, ValueError, AttributeError):     # ngoài phiên HTTP (stdio, gọi trực tiếp)
+        return None
+
+
+def clarify_request(scope: Optional[Filters], *texts: str) -> str:
     """Viết tắt lạ trong đầu vào công cụ → lời yêu cầu agent hỏi lại người dùng (MCP không giữ hội thoại, không đoán
-    nghĩa); "" nếu không có từ lạ hoặc bộ hỏi lại đang tắt."""
+    nghĩa); "" nếu không có từ lạ hoặc bộ hỏi lại đang tắt. Tra kho chỉ trong phạm vi người gọi được xem."""
     if not any(t and t.strip() for t in texts):
         return ""
     clarifier = runtime.clarifier
     if clarifier is None:
         return ""
     for text in texts:
-        term = clarifier.unknown(text or "") if text else None
+        term = clarifier.unknown(text or "", filters=scope) if text else None
         if term:
             hints = [e.ten_chuan for e in clarifier.entity_map.suggest(term)] if clarifier.entity_map else []
             near = f" Có thể là: {'; '.join(hints)}." if hints else ""
@@ -73,14 +145,39 @@ def clarify_request(*texts: str) -> str:
     return ""
 
 
-async def _guard(fn: Callable[[], str], *texts: str) -> str:
-    if settings.agent.access_control:      # chặn khi chưa kiểm soát được: không biết ai gọi thì không trả tài liệu
-        return MCP_LOCKED
+Work = Callable[[Optional[Filters]], Tuple[str, List[str]]]
+
+
+async def _guard(ctx: Optional[Context], tool: str, work: Work, *texts: str) -> str:
+    """Chạy công cụ trong phạm vi quyền của người gọi. work(filters quyền | None) → (nội dung, doc_id đã trả)."""
+    caller = identify(_headers(ctx))
+    principal = caller.principal
+    if principal is not None and not caller.refusal and TOOL_FEATURE[tool] not in principal.features:
+        caller = Caller(principal, FEATURE_DENIED)
+    if caller.refusal:
+        if principal is not None:
+            access_log().write(principal, f"mcp:{tool}", [], "tu_choi")
+        return caller.refusal
+    scope = Filters(access=principal.scope) if principal is not None else None
     try:
-        ask = await _run(lambda: clarify_request(*texts))
-        return ask or await _run(fn)
+        ask = await _run(lambda: clarify_request(scope, *texts))
+        if ask:
+            return ask
+        text, doc_ids = await _run(lambda: work(scope))
     except Exception as e:
         return user_message(e)
+    if principal is not None:
+        access_log().write(principal, f"mcp:{tool}", doc_ids, "ok")
+    return text
+
+
+def _with_access(base: Filters, scope: Optional[Filters]) -> Filters:
+    return replace(base, access=scope.access) if scope is not None else base
+
+
+def _answer(answer: Answer) -> Tuple[str, List[str]]:
+    ids = [s.doc_id for s in answer.sources] or ([answer.document.doc_id] if answer.document else [])
+    return _render(answer), list(dict.fromkeys(ids))
 
 
 @server.tool(description=(
@@ -88,32 +185,36 @@ async def _guard(fn: Callable[[], str], *texts: str) -> str:
     "mã thiết bị, viết tắt). Trả về các đoạn trích đánh số [n] kèm file và trang để trích dẫn."
 ))
 async def search_documents(query: str, loai_vb: Optional[List[str]] = None, year_from: Optional[int] = None,
-                           year_to: Optional[int] = None, limit: int = 8) -> str:
-    def work() -> str:
-        res = runtime.assistant.search(query, _filters(loai_vb, year_from, year_to), k=max(1, min(limit, 20)))
+                           year_to: Optional[int] = None, limit: int = 8, ctx: Optional[Context] = None) -> str:
+    def work(scope: Optional[Filters]) -> Tuple[str, List[str]]:
+        f = _with_access(_filters(loai_vb, year_from, year_to), scope)
+        res = runtime.assistant.search(query, f, k=max(1, min(limit, 20)))
         if not res.evidence:
-            return "Không tìm thấy đoạn tài liệu nào liên quan."
+            return "Không tìm thấy đoạn tài liệu nào liên quan.", []
         parts = [
             f"[{ev.rank}] {ev.citation}\n{ev.chunk.context}\n{(ev.parent.text if ev.parent else ev.chunk.text)}"
             for ev in res.evidence
         ]
         warn = "".join(f"> Nhánh '{b}' đang lỗi; kết quả chưa đầy đủ.\n" for b in res.degraded)
-        return warn + "\n\n---\n\n".join(parts)
-    return await _guard(work, query)
+        return warn + "\n\n---\n\n".join(parts), list(dict.fromkeys(ev.chunk.doc_id for ev in res.evidence))
+    return await _guard(ctx, "search_documents", work, query)
 
 
 @server.tool(description="Hỏi đáp trên kho tài liệu nội bộ; trả lời bằng LLM đã cấu hình (hiện qua API, có kiểm tra danh sách chặn tài liệu mật), có trích dẫn [n] và danh sách nguồn (file, trang).")
 async def ask_documents(question: str, loai_vb: Optional[List[str]] = None, year_from: Optional[int] = None,
-                        year_to: Optional[int] = None) -> str:
-    return await _guard(lambda: _render(runtime.assistant.ask(question, _filters(loai_vb, year_from, year_to))), question)
+                        year_to: Optional[int] = None, ctx: Optional[Context] = None) -> str:
+    return await _guard(ctx, "ask_documents", lambda scope: _answer(
+        runtime.assistant.ask(question, _with_access(_filters(loai_vb, year_from, year_to), scope))), question)
 
 
 @server.tool(description=(
     "Tóm tắt một văn bản. `document`: số hiệu (vd 916/CV-VT&QLPT), doc_id hoặc mô tả (vd 'biên bản kiểm đếm thiết bị DC Duy Tân'). "
     "`style`: ngan | gach_dau_dong | chi_tiet. `focus`: trọng tâm cần tóm tắt (tùy chọn)."
 ))
-async def summarize_document(document: str, style: Literal["ngan", "gach_dau_dong", "chi_tiet"] = "chi_tiet", focus: str = "") -> str:
-    return await _guard(lambda: _render(runtime.assistant.summarize(document, style, focus)), document, focus)
+async def summarize_document(document: str, style: Literal["ngan", "gach_dau_dong", "chi_tiet"] = "chi_tiet", focus: str = "",
+                             ctx: Optional[Context] = None) -> str:
+    return await _guard(ctx, "summarize_document", lambda scope: _answer(
+        runtime.assistant.summarize(document, style, focus, scope)), document, focus)
 
 
 @server.tool(description=(
@@ -121,9 +222,10 @@ async def summarize_document(document: str, style: Literal["ngan", "gach_dau_don
     "`documents`: danh sách số hiệu/doc_id làm căn cứ (bỏ trống để tự tìm theo chủ đề). Chỗ thiếu thông tin ghi [cần bổ sung]."
 ))
 async def draft_report(topic: str, report_type: Literal["bao_cao", "to_trinh", "cong_van", "tong_hop"] = "bao_cao",
-                       documents: Optional[List[str]] = None, recipient: str = "", unit: str = "", instructions: str = "") -> str:
-    return await _guard(lambda: _render(runtime.assistant.draft_report(topic, report_type, documents, recipient, unit, instructions)),
-                        topic, instructions)
+                       documents: Optional[List[str]] = None, recipient: str = "", unit: str = "", instructions: str = "",
+                       ctx: Optional[Context] = None) -> str:
+    return await _guard(ctx, "draft_report", lambda scope: _answer(runtime.assistant.draft_report(
+        topic, report_type, documents, recipient, unit, instructions, scope)), topic, instructions)
 
 
 @server.tool(description=(
@@ -131,17 +233,19 @@ async def draft_report(topic: str, report_type: Literal["bao_cao", "to_trinh", "
     "khoảng năm, từ khóa trong số hiệu / trích yếu / tên file."
 ))
 async def list_documents(keyword: str = "", loai_vb: Optional[List[str]] = None, year_from: Optional[int] = None,
-                         year_to: Optional[int] = None, limit: int = 50) -> str:
-    def work() -> str:
-        f = _filters(loai_vb, year_from, year_to)
+                         year_to: Optional[int] = None, limit: int = 50, ctx: Optional[Context] = None) -> str:
+    def work(scope: Optional[Filters]) -> Tuple[str, List[str]]:
+        f = _with_access(_filters(loai_vb, year_from, year_to), scope)
         docs, total = runtime.store.list_documents(f, keyword=keyword, limit=max(1, min(limit, 500)))
-        return format_listing(docs, total)
-    return await _guard(work, keyword)
+        return format_listing(docs, total), [d.doc_id for d in docs]
+    return await _guard(ctx, "list_documents", work, keyword)
 
 
 @server.tool(description="Đọc nguyên văn một văn bản (metadata + nội dung theo trang). `document`: số hiệu, doc_id hoặc mô tả.")
-async def read_document(document: str, page_from: Optional[int] = None, page_to: Optional[int] = None) -> str:
-    return await _guard(lambda: _render(runtime.assistant.read_document(document, page_from, page_to)))
+async def read_document(document: str, page_from: Optional[int] = None, page_to: Optional[int] = None,
+                        ctx: Optional[Context] = None) -> str:
+    return await _guard(ctx, "read_document", lambda scope: _answer(
+        runtime.assistant.read_document(document, page_from, page_to, scope)))
 
 
 def main() -> None:
@@ -150,6 +254,16 @@ def main() -> None:
     parser.add_argument("--host", default=settings.agent.mcp_host)
     parser.add_argument("--port", type=int, default=settings.agent.mcp_port)
     args = parser.parse_args()
+    cfg = settings.agent
+    if cfg.access_control:
+        if args.stdio:
+            logger.warning("ACCESS_CONTROL=on qua stdio: không có header người dùng nên mọi công cụ bị khóa.")
+        elif not cfg.mcp_api_key:
+            logger.error("ACCESS_CONTROL=on mà chưa có MCP_API_KEY/GATEWAY_API_KEY: không xác thực được header email "
+                         "người dùng nên từ chối khởi động.")
+            raise SystemExit(2)
+        current_policy()                                   # nạp và ghi lỗi cấu hình (nếu có) ngay khi khởi động
+        logger.info(f"Phân quyền BẬT: nhận người dùng qua header '{cfg.access_user_header}' kèm khóa Bearer.")
     if args.stdio:
         server.run("stdio")
     else:

@@ -329,7 +329,8 @@ Bật: `ACCESS_CONTROL=on` trong `.env`, khởi động lại gateway; LibreChat
 - Tra đích danh số hiệu / doc_id, `/lietke`, tóm tắt, soạn thảo, mở file gốc đều qua cùng bộ lọc.
 - Liên kết mở file gắn với người dùng (mã băm, không chứa email), hết hạn sau `DOC_LINK_TTL_HOURS`, kiểm tra lại quyền lúc mở.
 - Đổi nhãn chỉ sửa payload Qdrant, không tạo lại vector. Nạp lại văn bản giữ nguyên nhãn.
-- Máy chủ MCP bị khóa khi bật phân quyền (chưa nhận diện người dùng).
+- MCP khi bật phân quyền: nhận người dùng qua header `X-User-Email` kèm `Authorization: Bearer <MCP_API_KEY>`
+  (cấu hình `headers` của `hanoi-metro-docs` trong `librechat.yaml`); qua stdio vẫn khóa.
 - Nhật ký `data/access_log.jsonl`: thời điểm, email, phòng, chức năng, doc_id được trả (không ghi câu hỏi).
 
 ## 12. Bổ sung metadata văn bản (`src/indexing/enrich.py`)

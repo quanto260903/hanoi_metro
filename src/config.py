@@ -342,6 +342,11 @@ class AgentConfig(BaseModel):
         default_factory=lambda: os.getenv("ENRICH_AI_LEDGER", "data/enrich_ai_ledger.sqlite"),
         description="Sổ ghi các lượt gọi AI của bước bổ sung metadata (mỗi văn bản một lần; căn cứ hạn mức)"
     )
+    mcp_api_key: str = Field(
+        default_factory=lambda: os.getenv("MCP_API_KEY", "") or os.getenv("GATEWAY_API_KEY", ""),
+        description="Khóa LibreChat gửi trong 'Authorization: Bearer …' khi gọi MCP (mặc định = GATEWAY_API_KEY); khi bật "
+                    "phân quyền, header email người dùng chỉ được tin khi kèm đúng khóa này"
+    )
     mcp_allowed_hosts: str = Field(
         default_factory=lambda: os.getenv("MCP_ALLOWED_HOSTS", "127.0.0.1:*,localhost:*,host.docker.internal:*"),
         description="Header Host được chấp nhận (chống DNS rebinding); LibreChat trong Docker gọi qua host.docker.internal"

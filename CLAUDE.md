@@ -42,7 +42,10 @@ Sửa file Python bằng công cụ Edit.
 | `hanoi-metro-tom-tat` | tóm tắt một văn bản | |
 | `hanoi-metro-soan-thao` | soạn báo cáo, tờ trình, công văn | |
 
-Ngoài ra còn có MCP server `src/agent/mcp_server.py`.
+Ngoài ra còn có MCP server `src/agent/mcp_server.py`. Khi bật phân quyền: `identify` chỉ tin header email
+(`ACCESS_USER_HEADER`) khi kèm đúng `Authorization: Bearer <MCP_API_KEY>` (mặc định = GATEWAY_API_KEY); mọi công cụ chạy
+với `Filters(access=…)` và chức năng vai trò (`TOOL_FEATURE`), ghi nhật ký `mcp:<công cụ>`; stdio → khóa. LibreChat mở
+kết nối riêng từng người khi header có `{{LIBRECHAT_USER_EMAIL}}`. Thử: `tests/integration/test_mcp_access.py` (HTTP thật).
 
 ## Luồng một câu hỏi tra cứu (model `hanoi-metro-hoi-dap`)
 
@@ -227,7 +230,7 @@ và phần file. `file_reply` chạy **trước** `build_plan`. Nếu nó trả 
 ## Giới hạn đã biết
 
 - Hỏi lại từ lạ áp dụng cho mọi chức năng của gateway (hỏi đáp, `/lietke`, tóm tắt, soạn thảo: chạy trước khi tách
-  lệnh) và cho MCP (trả "Cần làm rõ" để agent hỏi người dùng; MCP vẫn khóa khi bật phân quyền). Chỉ với store SQLite.
+  lệnh) và cho MCP (trả "Cần làm rõ" để agent hỏi người dùng; tra kho trong phạm vi người gọi). Chỉ với store SQLite.
 - Viết tắt tiếng Anh in hoa không có trong phần kho người hỏi được xem vẫn bị hỏi lại, trừ ~80 từ phổ thông một nghĩa
   trong `CLARIFY_IGNORE_DEFAULT` (src/config.py). Viết tắt đường sắt nhiều nghĩa (PSD, ATS…) cố ý không bỏ qua.
 - Cơ quan tự gom còn tên trùng và chức danh/người bị bóc nhầm (03/12: 153 gợi ý gộp, 308 gợi ý loại). Rà soát:
