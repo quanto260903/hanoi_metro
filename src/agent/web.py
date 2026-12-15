@@ -111,44 +111,81 @@ def host_allowed(url: str, domains: Sequence[str]) -> bool:
 
 # ---------------------------------------------------------------- HTML → chữ
 class _TextParser(HTMLParser):
-    SKIP = {"script", "style", "noscript", "nav", "footer", "header", "form", "svg", "iframe"}
+    # không bỏ <form>: trang ASP.NET (vanban.chinhphu.vn, thuvienphapluat.vn) bọc cả nội dung trong một <form>
+    SKIP = {"script", "style", "noscript", "nav", "footer", "header", "svg", "iframe", "select", "button"}
     BLOCK = {"p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "table", "section", "article"}
+    # khối có thể là nội dung chính; theo dõi đóng/mở để biết chữ nằm trong khối nào
+    CONTAINER = {"div", "section", "article", "main", "td"}
+    MAIN_HINT = re.compile(r"(?i)content|noi[-_]?dung|toan[-_]?van|vbpq|fulltext|detail|chi[-_]?tiet")
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.parts: List[str] = []
+        self.main: List[str] = []            # chữ nằm trong <main>/<article>/khối có id, class gợi ý nội dung
         self.title = ""
         self._skip = 0
         self._in_title = False
+        self._stack: List[tuple] = []         # (thẻ, là khối nội dung chính)
+        self._in_main = 0
+
+    def _emit(self, text: str) -> None:
+        self.parts.append(text)
+        if self._in_main:
+            self.main.append(text)
 
     def handle_starttag(self, tag, attrs):
         if tag in self.SKIP:
             self._skip += 1
-        elif tag == "title":
+            return
+        if tag == "title":
             self._in_title = True
-        elif tag in self.BLOCK:
-            self.parts.append("\n")
+            return
+        if tag in self.CONTAINER:
+            hint = " ".join(v or "" for k, v in attrs if k in ("id", "class"))
+            is_main = tag in ("main", "article") or bool(self.MAIN_HINT.search(hint))
+            self._stack.append((tag, is_main))
+            self._in_main += is_main
+        if tag in self.BLOCK:
+            self._emit("\n")
 
     def handle_endtag(self, tag):
-        if tag in self.SKIP and self._skip:
-            self._skip -= 1
-        elif tag == "title":
+        if tag in self.SKIP:
+            self._skip = max(0, self._skip - 1)
+            return
+        if tag == "title":
             self._in_title = False
-        elif tag in self.BLOCK:
-            self.parts.append("\n")
+            return
+        if tag in self.CONTAINER and any(t == tag for t, _ in self._stack):
+            while self._stack:                # HTML thực tế hay thiếu thẻ đóng: đóng tới thẻ cùng tên gần nhất
+                t, is_main = self._stack.pop()
+                self._in_main -= is_main
+                if t == tag:
+                    break
+        if tag in self.BLOCK:
+            self._emit("\n")
 
     def handle_data(self, data):
         if self._in_title:
             self.title += data
         elif not self._skip:
-            self.parts.append(data)
+            self._emit(data)
+
+
+MAIN_MIN_CHARS = 300
+
+
+def _clean(parts: Sequence[str]) -> str:
+    lines = (" ".join(line.split()) for line in "".join(parts).splitlines())
+    return "\n".join(line for line in lines if line)
 
 
 def html_text(html: str) -> tuple:
+    """(tiêu đề, chữ). Có khối nội dung chính đủ dài thì chỉ lấy khối đó: trang cổng thông tin để menu, thời tiết, tin
+    liên quan trước phần toàn văn, cắt theo WEB_FETCH_MAX_CHARS thì mất hết phần cần đọc."""
     p = _TextParser()
     p.feed(html)
-    lines = (" ".join(line.split()) for line in "".join(p.parts).splitlines())
-    return " ".join(p.title.split()), "\n".join(line for line in lines if line)
+    main = _clean(p.main)
+    return " ".join(p.title.split()), main if len(main) >= MAIN_MIN_CHARS else _clean(p.parts)
 
 
 # ---------------------------------------------------------------- SearXNG

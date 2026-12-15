@@ -62,6 +62,20 @@ def test_html_text_drops_scripts_and_keeps_blocks():
     assert text.splitlines() == ["Điều 1", "Phạm vi điều chỉnh", "Điều 2"]
 
 
+def test_html_text_keeps_aspnet_form_and_prefers_main_content():
+    """Trang ASP.NET bọc cả trang trong <form>; menu, thời tiết đứng trước toàn văn → chỉ lấy khối nội dung chính."""
+    law = "<p>Điều 1. Phạm vi điều chỉnh</p>" + "<p>Luật này quy định về quy hoạch, đầu tư, xây dựng đường sắt.</p>" * 8
+    page = ("<html><body><form id='aspnetForm'><div class='menu'><ul><li>Trang chủ</li></ul></div>"
+            "<div class='weather'>Hà Nội 17° - 20°</div>"
+            f"<div id='ctl00_noidung'><div class='box'>{law}</div><p>Ngày ban hành: 16/6/2017</p></div>"
+            "<div class='lienquan'>Tin liên quan</div></form></body></html>")
+    _, text = html_text(page)
+    assert text.startswith("Điều 1. Phạm vi điều chỉnh") and text.endswith("Ngày ban hành: 16/6/2017")
+    assert "17°" not in text and "Tin liên quan" not in text
+    _, short = html_text("<form><div class='content'>ngắn</div><p>Điều 1 nằm ngoài khối</p></form>")
+    assert "Điều 1 nằm ngoài khối" in short, "khối nội dung quá ngắn → lấy cả trang"
+
+
 # ---------------------------------------------------------------- SearXNG giả lập qua HTTP
 def _client(handler) -> SearxngClient:
     return SearxngClient("http://searx.local", DOMAINS, max_results=2, max_chars=50,
