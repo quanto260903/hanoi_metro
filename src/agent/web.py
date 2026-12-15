@@ -35,6 +35,11 @@ class WebUnavailable(RuntimeError):
     """Không tra được web (SearXNG tắt, quá thời gian, trang lỗi)."""
 
 
+class WebBlocked(WebUnavailable):
+    """Máy tìm kiếm phía sau SearXNG tạm chặn máy chủ (CAPTCHA, quá nhiều yêu cầu): không có kết quả nào, KHÔNG phải
+    là "không có văn bản". Không tìm cách vượt chặn – dừng tìm trong lượt này, chờ hết thời gian khóa."""
+
+
 class QueryRejected(ValueError):
     """Câu tìm kiếm / địa chỉ không được phép gửi ra ngoài; thông điệp nói rõ lý do để agent sửa câu."""
 
@@ -266,7 +271,8 @@ def pdf_pages(data: bytes) -> List[str]:
 class SearxngClient:
     def __init__(self, base_url: str, allowed_domains: Sequence[str], max_results: int = 5, timeout: float = 10.0,
                  max_chars: int = 400_000, max_bytes: int = 3_000_000, max_pdf_bytes: int = 20_000_000,
-                 client: Optional[httpx.Client] = None):
+                 client: Optional[httpx.Client] = None, min_interval: float = 1.5, cache_seconds: float = 6 * 3600,
+                 clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep):
         self.base_url = base_url.rstrip("/")
         self.domains = [d.strip().lower() for d in allowed_domains if d.strip()]
         self.max_results = max_results
@@ -274,17 +280,50 @@ class SearxngClient:
         self.max_bytes = max_bytes
         self.max_pdf_bytes = max_pdf_bytes
         self.http = client or httpx.Client(timeout=timeout, headers={"User-Agent": "hanoi-metro-agent"})
+        # máy tìm kiếm phía sau SearXNG chặn khi nhận nhiều yêu cầu dồn dập (agent gọi 4 câu tìm cùng lúc, nhiều người hỏi
+        # lại cùng câu): giãn cách các lần gửi và dùng lại kết quả câu tìm trùng thay vì gửi lại
+        self.min_interval = min_interval
+        self.cache_seconds = cache_seconds
+        self._clock, self._sleep = clock, sleep
+        self._lock = threading.Lock()
+        self._last = float("-inf")
+        self._cache: dict = {}
 
     def search(self, query: str) -> List[WebHit]:
+        key = " ".join(query.lower().split())
+        cached = self._cache.get(key)
+        if cached and self._clock() - cached[0] < self.cache_seconds:
+            return list(cached[1])
+        data = self._query(query)
+        hits = self._hits(data)
+        if not hits and data.get("unresponsive_engines"):
+            reasons = sorted({str(e[1]) if isinstance(e, (list, tuple)) and len(e) > 1 else str(e)
+                              for e in data["unresponsive_engines"]})
+            raise WebBlocked("máy tìm kiếm tạm chặn: " + "; ".join(reasons)[:200])
+        if hits:                                   # không nhớ kết quả rỗng: lần sau có thể đã hết bị chặn
+            if len(self._cache) >= 500:
+                self._cache.clear()
+            self._cache[key] = (self._clock(), hits)
+        return hits
+
+    def _query(self, query: str) -> dict:
         # SearXNG lọc theo trang bằng cú pháp site: của từng máy tìm; vẫn lọc lại kết quả vì không phải máy nào cũng hiểu
         sites = " OR ".join(f"site:{d}" for d in site_domains(self.domains)[:8])
         q = f"{query} ({sites})" if sites else query
-        try:
-            r = self.http.get(f"{self.base_url}/search", params={"q": q, "format": "json", "language": "vi"})
-            r.raise_for_status()
-            data = r.json()
-        except (httpx.HTTPError, ValueError) as e:
-            raise WebUnavailable(f"SearXNG lỗi: {type(e).__name__}") from e
+        with self._lock:                            # tuần tự + giãn cách, kể cả khi LLM gọi nhiều câu tìm một lượt
+            wait = self._last + self.min_interval - self._clock()
+            if wait > 0:
+                self._sleep(wait)
+            try:
+                r = self.http.get(f"{self.base_url}/search", params={"q": q, "format": "json", "language": "vi"})
+                r.raise_for_status()
+                return r.json()
+            except (httpx.HTTPError, ValueError) as e:
+                raise WebUnavailable(f"SearXNG lỗi: {type(e).__name__}") from e
+            finally:
+                self._last = self._clock()
+
+    def _hits(self, data: dict) -> List[WebHit]:
         hits: List[WebHit] = []
         seen = set()
         for item in data.get("results") or []:

@@ -79,7 +79,7 @@ def test_html_text_keeps_aspnet_form_and_prefers_main_content():
 
 # ---------------------------------------------------------------- SearXNG giả lập qua HTTP
 def _client(handler) -> SearxngClient:
-    return SearxngClient("http://searx.local", DOMAINS, max_results=2, max_chars=50,
+    return SearxngClient("http://searx.local", DOMAINS, max_results=2, max_chars=50, min_interval=0,
                          client=httpx.Client(transport=httpx.MockTransport(handler)))
 
 
@@ -198,8 +198,49 @@ def test_search_puts_official_sources_first_and_dedupes_site_filter():
             {"url": "https://congbao.chinhphu.vn/luat95", "title": "Công báo"},
         ]})
 
-    c = SearxngClient("http://searx.local", domains, max_results=4,
+    c = SearxngClient("http://searx.local", domains, max_results=4, min_interval=0,
                       client=httpx.Client(transport=httpx.MockTransport(handler)))
     assert [h.title for h in c.search("Luật 95/2025/QH15")] == [
         "Luật 95 – chính thức", "Công báo", "Tin Chính phủ", "VBPL"]
     assert "site:chinhphu.vn" in seen["q"] and "site:vanban.chinhphu.vn" not in seen["q"]
+
+
+
+# ---------------------------------------------------------------- bị máy tìm kiếm chặn, nhớ kết quả, giãn cách
+def _counting(results, unresponsive=()):
+    calls = []
+
+    def handler(request: httpx.Request):
+        calls.append(request.url.params["q"])
+        return httpx.Response(200, json={"results": results, "unresponsive_engines": [list(u) for u in unresponsive]})
+    return handler, calls
+
+
+def test_no_results_with_blocked_engines_raises_blocked_not_empty():
+    from src.agent.web import WebBlocked
+    handler, _ = _counting([], [("duckduckgo", "CAPTCHA"), ("google cse", "Suspended: too many requests")])
+    with pytest.raises(WebBlocked, match="CAPTCHA"):
+        _client(handler).search("Luật 22/2023/QH15")
+    handler, _ = _counting([])                       # không máy nào báo lỗi: đúng là không có kết quả
+    assert _client(handler).search("Luật 22/2023/QH15") == []
+
+
+def test_same_query_reuses_results_and_empty_is_not_cached():
+    handler, calls = _counting([{"url": "https://vbpl.vn/tt25", "title": "TT25"}])
+    c = _client(handler)
+    assert c.search("Luật  22/2023/QH15") == c.search("luật 22/2023/qh15")
+    assert len(calls) == 1
+    handler, calls = _counting([])
+    c = _client(handler)
+    c.search("x"); c.search("x")
+    assert len(calls) == 2
+
+
+def test_searches_are_spaced_out():
+    handler, _ = _counting([{"url": "https://vbpl.vn/a", "title": "A"}])
+    now, slept = [100.0], []
+    c = SearxngClient("http://searx.local", DOMAINS, min_interval=1.5, clock=lambda: now[0],
+                      sleep=lambda s: (slept.append(s), now.__setitem__(0, now[0] + s)),
+                      client=httpx.Client(transport=httpx.MockTransport(handler)))
+    c.search("một"); now[0] += 0.5; c.search("hai")
+    assert slept == [pytest.approx(1.0)]

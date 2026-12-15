@@ -1,4 +1,5 @@
 import copy
+import json
 from typing import Callable, List
 
 import pytest
@@ -413,3 +414,24 @@ def test_needs_agent_for_advice_procurement_and_explicit_web(text):
 ])
 def test_internal_procurement_facts_stay_single_pass(text):
     assert not needs_agent(text)
+
+
+
+def test_blocked_search_stops_further_searches_in_the_run(indexed_store, tmp_path):
+    from src.agent.web import WebBlocked
+
+    class BlockedWeb(FakeWeb):
+        def search(self, query):
+            self.queries.append(query)
+            raise WebBlocked("máy tìm kiếm tạm chặn: CAPTCHA")
+
+    web = BlockedWeb()
+    llm = ToolLLM(scripted(calls(("web_search", {"query": "Luật 22/2023/QH15"}), ("web_search", {"query": "Nghị định 214/2025/NĐ-CP"})),
+                           ToolTurn("Chưa tra được luật bên ngoài.")))
+    a = _assistant(indexed_store, llm, web=_web(tmp_path, web))
+    "".join(a.run_stream(a.plan_agent(QUESTION)))
+    first, second = _tool_results(llm.turns[1])
+    assert "tạm chặn" in first and "không phải là không có văn bản" in first and second == first
+    assert web.queries == ["Luật 22/2023/QH15"], "không gửi thêm câu tìm khi đã bị chặn"
+    log = [json.loads(x) for x in (tmp_path / "web.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [r["trang_thai"] for r in log] == ["bi_chan", "bo_qua"]

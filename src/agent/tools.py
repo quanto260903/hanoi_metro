@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from src.agent.llm import ToolCall
-from src.agent.web import QueryGuard, QueryRejected, WebAuditLog, WebPage, WebSearch, WebUnavailable, on_domains
+from src.agent.web import QueryGuard, QueryRejected, WebAuditLog, WebBlocked, WebPage, WebSearch, WebUnavailable, on_domains
 from src.indexing.indexer import BlockedDocumentError, BlocklistNotConfigured
 from src.indexing.models import DocRecord
 from src.store.base import Filters
@@ -79,6 +79,11 @@ WEB_TOOLS = [
 ]
 
 
+BLOCKED_REPLY = ("Máy tìm kiếm bên ngoài đang tạm chặn máy chủ (CAPTCHA / quá nhiều yêu cầu), nên KHÔNG có kết quả – đây "
+                 "không phải là không có văn bản. Không gọi web_search nữa trong lượt này; trả lời từ tài liệu nội bộ và "
+                 "nói rõ phần pháp luật bên ngoài chưa tra được, người dùng thử lại sau vài phút.")
+
+
 @dataclass
 class Toolbox:
     assistant: "object"                                     # DocumentAssistant (tránh import vòng)
@@ -94,6 +99,7 @@ class Toolbox:
     context: List[str] = field(default_factory=list)        # mọi nội dung đã đưa cho LLM: kiểm tra số liệu bịa
     _by_doc: Dict[str, object] = field(default_factory=dict)
     _hits: Dict[str, WebSource] = field(default_factory=dict)
+    _blocked: bool = False
     _blocked: int = 0
 
     @property
@@ -192,8 +198,16 @@ class Toolbox:
         except QueryRejected as e:
             self.web.audit.write(self.user, "tim", " ".join(str(query).split())[:200], "tu_choi")
             return f"Câu tìm kiếm bị từ chối: {e}"
+        if self._blocked:                      # đã bị chặn trong lượt này: gửi thêm chỉ kéo dài thời gian bị khóa
+            self.web.audit.write(self.user, "tim", q, "bo_qua")
+            return BLOCKED_REPLY
         try:
             hits = self.web.client.search(q)
+        except WebBlocked as e:
+            logger.warning(f"Tìm web bị chặn: {e}")
+            self.web.audit.write(self.user, "tim", q, "bi_chan")
+            self._blocked = True
+            return BLOCKED_REPLY
         except WebUnavailable as e:
             logger.warning(f"Tìm web lỗi: {e}")
             self.web.audit.write(self.user, "tim", q, "loi")
