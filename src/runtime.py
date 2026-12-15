@@ -125,7 +125,20 @@ class Runtime:
         from src.agent.assistant import DocumentAssistant
         from src.agent.llm import create_chat_model
         return DocumentAssistant(self.engine, self.store, create_chat_model(), self.settings.agent,
-                                 outbound_guard=self.blocklist.assert_allowed, scope=self.scope)
+                                 outbound_guard=self.blocklist.assert_allowed, scope=self.scope, planner=self.planner)
+
+    @cached_property
+    def planner(self):
+        """Bộ phân tích câu hỏi bằng LLM (QUERY_PLANNER, src/agent/planner.py); None khi tắt."""
+        a = self.settings.agent
+        if not a.query_planner:
+            return None
+        from src.agent.llm import create_chat_model
+        from src.agent.planner import QueryPlanner
+        llm = create_chat_model()
+        if a.query_planner_model:
+            llm.model = a.query_planner_model
+        return QueryPlanner(llm, a.organization, max_queries=a.query_planner_max)
 
     @cached_property
     def scope(self):

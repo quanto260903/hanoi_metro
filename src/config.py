@@ -386,6 +386,24 @@ class AgentConfig(BaseModel):
         description="Model hỏi đáp tự nhận ra câu yêu cầu tóm tắt / soạn thảo (không cần gõ /tomtat, /baocao); "
                     "off = mọi câu đi tra cứu như trước"
     )
+    query_planner: bool = Field(
+        default_factory=lambda: os.getenv("QUERY_PLANNER", "off").strip().lower() in ("1", "on", "true", "bat"),
+        description="Hỏi đáp: LLM phân tích câu hỏi trước khi tìm (src/agent/planner.py) – tách câu gộp nhiều ý thành các "
+                    "truy vấn tìm riêng, viết lại câu nối tiếp cho tự đủ nghĩa; thêm một lượt gọi LLM mỗi câu. off = như cũ"
+    )
+    query_planner_max: int = Field(
+        default_factory=lambda: int(os.getenv("QUERY_PLANNER_MAX", "4")),
+        description="Số ý tối đa tìm riêng trong một câu hỏi; ý thừa bị bỏ kèm ghi chú"
+    )
+    query_planner_scope: bool = Field(
+        default_factory=lambda: os.getenv("QUERY_PLANNER_SCOPE", "off").strip().lower() in ("1", "on", "true", "bat"),
+        description="Tin đánh giá ngoài phạm vi của bộ phân tích (thêm vào bộ định tuyến theo nghĩa): câu không có số hiệu "
+                    "mà LLM cho là ngoài phạm vi → từ chối lịch sự. off = chỉ dùng bộ định tuyến theo nghĩa"
+    )
+    query_planner_model: str = Field(
+        default_factory=lambda: os.getenv("QUERY_PLANNER_MODEL", ""),
+        description="Model riêng cho bước phân tích (cùng nhà cung cấp với LLM_MODEL_NAME); trống = dùng LLM_MODEL_NAME"
+    )
     organization: str = Field(default_factory=lambda: os.getenv("AGENT_ORGANIZATION", "CÔNG TY TNHH MTV ĐƯỜNG SẮT HÀ NỘI"))
     temperature: float = Field(
         default_factory=lambda: float(os.getenv("AGENT_TEMPERATURE", "0.1")),

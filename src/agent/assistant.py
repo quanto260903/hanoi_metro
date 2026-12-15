@@ -18,6 +18,7 @@ from src.agent import prompts
 from src.agent.draft import DRAFT_NOTE, DraftForm
 from src.agent.intent import adds_content
 from src.agent.llm import ChatModel
+from src.agent.planner import QueryPlan, QueryPlanner
 from src.agent.revise import ADDED_TITLE, ParsedDraft
 from src.agent.templates import find_templates, mask_numbers, skeleton
 from src.config import AgentConfig
@@ -205,8 +206,10 @@ def format_listing(docs: List[DocRecord], total: int) -> str:
 class DocumentAssistant:
     def __init__(self, engine: SearchEngine, store: DocumentStore, llm: ChatModel, config: AgentConfig,
                  outbound_guard: Optional[Callable[[Sequence[str]], None]] = None, linker: Optional[Linker] = None,
-                 scope: Optional[ScopeRouter] = None):
+                 scope: Optional[ScopeRouter] = None, planner: Optional[QueryPlanner] = None):
         self.engine = engine
+        # LLM phân tích câu hỏi trước khi tìm (QUERY_PLANNER): tách câu gộp nhiều ý, viết lại câu nối tiếp; None = như cũ
+        self.planner = planner
         # nhận ra câu hỏi ngoài phạm vi kho (thời tiết, kiến thức chung…) → từ chối lịch sự, không tìm, không gọi LLM
         self.scope = scope
         self.store = store
@@ -489,8 +492,19 @@ class DocumentAssistant:
         # ghép thành câu nội bộ. Câu nối tiếp ngắn ("ai ký vậy") có câu mẫu trong phạm vi nên không bị chặn.
         if self.scope is not None and not extract_codes(question) and not self.scope.inside(question):
             return Plan(direct=prompts.OUT_OF_SCOPE_REPLY)
+        # nhiệm vụ / quan hệ / ngoài phạm vi theo nghĩa đã xét ở trên bằng quy tắc, không cần LLM; chỉ câu đi tìm đoạn văn
+        # mới qua bước phân tích. Lỗi phân tích → None → tìm nguyên câu như cũ.
+        qp = self.planner.plan(question, history) if self.planner is not None else None
+        if qp is not None:
+            if not qp.in_scope and self.cfg.query_planner_scope and not extract_codes(question):
+                return Plan(direct=prompts.OUT_OF_SCOPE_REPLY)
+            if qp.split:
+                return self._plan_parts(question, qp, filters, history)
+            search_query = qp.queries[0]
         res = self.engine.search(search_query or question, filters)
         notes = [f"Nhánh tìm kiếm '{b}' đang lỗi; kết quả chỉ từ nhánh còn lại." for b in res.degraded]
+        if qp is not None:
+            notes[:0] = qp.notes
         if res.map_scope is not None and res.map_scope.doc_ids and not res.map_scope.too_broad:
             notes.append(f"Bản đồ thực thể: ưu tiên văn bản liên quan {res.map_scope.describe()}.")
         if res.query.listing and res.listing:
@@ -500,6 +514,44 @@ class DocumentAssistant:
             return Plan(direct="Không tìm thấy tài liệu nội bộ nào liên quan đến câu hỏi.", notes=notes)
         context, sources = build_context(res.evidence, self.cfg.context_budget_tokens)
         user = prompts.ANSWER_USER.format(context=context, question=question)
+        if history:
+            user = f"LỊCH SỬ HỘI THOẠI GẦN ĐÂY (chỉ để hiểu câu hỏi, không phải nguồn):\n{history}\n\n{user}"
+        return Plan(
+            system=prompts.ANSWER_SYSTEM.format(org=self.cfg.organization, out_of_scope=prompts.OUT_OF_SCOPE_REPLY), user=user, context=context,
+            sources=sources, notes=notes, tail=lambda body, cited: "\n\n" + sources_block(cited, linker=self.linker) if cited else "",
+        )
+
+    def _plan_parts(self, question: str, qp: QueryPlan, filters: Optional[Filters], history: str) -> "Plan":
+        """Câu hỏi gộp nhiều ý: tìm RIÊNG từng ý (mỗi ý một lượt bản đồ thực thể + tìm lai, cùng Filters quyền của người
+        hỏi), rồi xen kẽ kết quả theo thứ hạng để ý nào cũng có chỗ trong ngân sách ngữ cảnh. Tìm chung một lượt thì ý có
+        tên thực thể ("ga Láng") chiếm gần hết chỗ và ý kia mất hẳn."""
+        n = len(qp.queries)
+        notes = list(qp.notes)
+        results = [self.engine.search(q, filters) for q in qp.queries]
+        for res in results:
+            notes += [f"Nhánh tìm kiếm '{b}' đang lỗi; kết quả chỉ từ nhánh còn lại." for b in res.degraded]
+        notes = list(dict.fromkeys(notes))
+        for i, res in enumerate(results, start=1):
+            if res.map_scope is not None and res.map_scope.doc_ids and not res.map_scope.too_broad:
+                notes.append(f"Ý {i} – bản đồ thực thể: ưu tiên văn bản liên quan {res.map_scope.describe()}.")
+        # mục cha lớn của một ý không được chiếm phần của ý khác: chỉ mở rộng mục cha vừa nửa phần ngân sách của mỗi ý
+        share = self.cfg.context_budget_tokens // n
+        merged, seen = [], set()
+        for rank in range(max(len(r.evidence) for r in results)):
+            for res in results:
+                if rank < len(res.evidence) and res.evidence[rank].chunk.chunk_id not in seen:
+                    ev = res.evidence[rank]
+                    seen.add(ev.chunk.chunk_id)
+                    if ev.parent is not None and approx_tokens(ev.parent.text) > share // 2:
+                        ev.parent = None
+                    merged.append(ev)
+        if not merged:
+            return Plan(direct="Không tìm thấy tài liệu nội bộ nào liên quan đến câu hỏi.", notes=notes)
+        context, sources = build_context(merged, self.cfg.context_budget_tokens)
+        parts = "\n".join(f"{i}. {q}" for i, q in enumerate(qp.queries, start=1))
+        asked = (f"{question}\n\n(Câu hỏi gồm {n} ý:\n{parts}\nTrả lời lần lượt từng ý; ý nào tài liệu không có thông tin "
+                 f"thì nói rõ riêng ý đó.)")
+        user = prompts.ANSWER_USER.format(context=context, question=asked)
         if history:
             user = f"LỊCH SỬ HỘI THOẠI GẦN ĐÂY (chỉ để hiểu câu hỏi, không phải nguồn):\n{history}\n\n{user}"
         return Plan(
