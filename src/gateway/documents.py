@@ -13,6 +13,7 @@ An toàn:
 
 import hashlib
 import hmac
+import html
 import mimetypes
 import re
 import time
@@ -121,3 +122,36 @@ def parse_path_map(spec: str) -> list:
 
 def media_type(path: Path) -> str:
     return mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+
+
+# ------------------------------------------------------------------ trang xem PDF
+# Trình duyệt đặt tên tab PDF theo trường Title bên trong file, không theo tên file. Nhiều văn bản soạn từ mẫu Word cũ
+# bảng mã TCVN3 nên Title hiện lỗi ("UBND tØnh hµ t©y"). Không sửa Title trong file: văn bản ký số sẽ báo "đã bị thay
+# đổi sau khi ký". Thay vào đó liên kết mở một trang HTML nhỏ đặt tên tab đúng và nhúng nguyên byte file gốc (?raw=1).
+RAW_PARAM = "raw"
+
+# Không đặt default-src 'none': trình xem PDF dựng sẵn của trình duyệt chạy trong khung và có thể bị chặn theo object-src.
+# Tên văn bản luôn được escape; CSP chỉ là lớp phòng thêm (chỉ chạy đúng đoạn script có nonce).
+VIEWER_CSP = ("script-src 'nonce-{nonce}'; object-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; "
+              "frame-ancestors 'none'")
+
+_VIEWER = """<!DOCTYPE html>
+<html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer"><title>{title}</title>
+<style>html,body{{margin:0;height:100%;overflow:hidden;background:#525659}}iframe{{display:block;width:100%;height:100%;border:0}}</style>
+</head><body>
+<iframe id="pdf" title="{title}" data-src="{raw}"></iframe>
+<noscript><style>#pdf{{display:none}}</style><iframe src="{raw}" title="{title}"></iframe></noscript>
+<script nonce="{nonce}">var f=document.getElementById("pdf");f.src=f.dataset.src+(location.hash||"");</script>
+</body></html>"""
+
+
+def viewer_title(so_hieu: str, file_name: str) -> str:
+    return f"{so_hieu} – {file_name}" if so_hieu else file_name
+
+
+def viewer_page(title: str, raw_url: str, nonce: str) -> str:
+    """Trang HTML xem PDF: tên tab = số hiệu + tên file; khung nhúng file gốc chiếm cả trang (tải về bằng nút của
+    trình xem PDF), giữ #page=N của liên kết."""
+    esc = lambda v: html.escape(v, quote=True)
+    return _VIEWER.format(title=esc(title), raw=esc(raw_url), nonce=esc(nonce))

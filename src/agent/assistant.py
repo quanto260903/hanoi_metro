@@ -192,13 +192,17 @@ def render_sources(body: str, sources: List[Source], title: str = "Nguồn",
     return (f"{body}\n\n{block}" if block else body), chosen
 
 
-def format_listing(docs: List[DocRecord], total: int) -> str:
+def format_listing(docs: List[DocRecord], total: int, linker: Optional[Linker] = None) -> str:
+    """Bảng liệt kê văn bản. linker: cột File thành liên kết mở tài liệu gốc (MCP truyền vào; gateway để None)."""
     if not docs:
         return "Không có văn bản nào khớp điều kiện."
     rows = ["| STT | Số hiệu | Ngày | Loại | Trích yếu | File |", "|---|---|---|---|---|---|"]
     for i, d in enumerate(docs, start=1):
         subject = (d.trich_yeu or d.title).replace("|", "/")
-        rows.append(f"| {i} | {d.so_hieu or '—'} | {_fmt_date(d.ngay_ban_hanh) or '—'} | {d.loai_vb or '—'} | {subject} | {d.source_file.replace('|', '/')} |")
+        url = linker(d.doc_id, d.source_file, "1") if linker else None
+        name = d.source_file.replace("|", "/")
+        file_cell = "[" + _RX_MD_SPECIAL.sub(r"\\\1", name) + f"]({url})" if url else name
+        rows.append(f"| {i} | {d.so_hieu or '—'} | {_fmt_date(d.ngay_ban_hanh) or '—'} | {d.loai_vb or '—'} | {subject} | {file_cell} |")
     more = f"\n\n*Hiển thị {len(docs)}/{total} văn bản.*" if total > len(docs) else f"\n\n*Tổng cộng {total} văn bản.*"
     return "\n".join(rows) + more
 

@@ -255,7 +255,8 @@ def test_token_limit_parameter_matches_provider():
 
 # ---------------------------------------------------------------- mở tài liệu gốc từ trích dẫn
 from dataclasses import replace as _replace
-from urllib.parse import urlsplit
+import html
+from urllib.parse import parse_qs, urlsplit
 
 from src.gateway.documents import DocumentLinks, first_page
 
@@ -281,11 +282,41 @@ def test_sources_link_to_original_file_at_cited_page(indexed_store, tmp_path):
     url = re.search(r"\]\((http://127\.0\.0\.1:8766/tai-lieu/[^)]+)\)", text).group(1)
     assert f"/tai-lieu/{BB_ID}/" in url and "#page=" in url and " " not in url
     parts = urlsplit(url)
-    resp = client.get(f"{parts.path}?{parts.query}")
+    # liên kết mở trang xem: tên tab = số hiệu + tên file (Title bên trong nhiều PDF lỗi bảng mã TCVN3)
+    page = client.get(f"{parts.path}?{parts.query}")
+    assert page.status_code == 200 and page.headers["content-type"].startswith("text/html")
+    doc = indexed_store.get_documents([BB_ID])[BB_ID]
+    title = re.search(r"<title>(.*?)</title>", page.text).group(1)
+    want = "Biên bản thiết bị DC ở Duy Tân.pdf"
+    assert html.unescape(title) == (f"{doc.so_hieu} – {want}" if doc.so_hieu else want)
+    csp = page.headers["content-security-policy"]
+    nonce = re.search(r"'nonce-([^']+)'", csp).group(1)
+    assert f'<script nonce="{nonce}">' in page.text and "location.hash" in page.text, "giữ #page=N của liên kết"
+    assert page.headers["referrer-policy"] == "no-referrer" and "no-store" in page.headers["cache-control"]
+    # khung nhúng trỏ tới file gốc với cùng chữ ký + raw=1: trả nguyên byte
+    raw = html.unescape(re.search(r'data-src="([^"]+)"', page.text).group(1))
+    assert raw.startswith("?") and f"k={parse_qs(parts.query)['k'][0]}" in raw and raw.endswith("raw=1")
+    resp = client.get(f"{parts.path}{raw}")
     assert resp.status_code == 200
     assert resp.headers["content-type"].startswith("application/pdf")
     assert resp.headers["content-disposition"].startswith("inline")
     assert resp.content == b"%PDF-1.4 test"
+
+
+def test_raw_file_still_checks_signature(indexed_store, tmp_path):
+    """?raw=1 không mở được bằng chữ ký sai: mỗi lần tải file gốc đều kiểm lại như liên kết chính."""
+    client, links = _linked_client(indexed_store, tmp_path)
+    assert client.get(f"/tai-lieu/{BB_ID}/x.pdf?k=sai&raw=1").status_code == 403
+    assert client.get(f"/tai-lieu/{BB_ID}/x.pdf?raw=1").status_code == 403
+    assert client.get(f"/tai-lieu/{BB_ID}/x.pdf?k={links.sign(BB_ID)}&raw=1").content == b"%PDF-1.4 test"
+
+
+def test_viewer_page_escapes_document_names():
+    from src.gateway.documents import viewer_page
+    page = viewer_page('<script>alert(1)</script> "x"', '?k=a&raw=1', "n0")
+    assert "<script>alert" not in page and "&lt;script&gt;" in page and "&quot;x&quot;" in page
+    assert "<header" not in page, "không có thanh tên phía trên khung PDF"
+    assert 'data-src="?k=a&amp;raw=1"' in page
 
 
 def test_document_link_requires_valid_signature(indexed_store, tmp_path):

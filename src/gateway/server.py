@@ -20,17 +20,19 @@ import threading
 import json
 import logging
 import re
+import secrets
 import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, FrozenSet, Iterator, List, Optional, Tuple, Union
+from urllib.parse import urlencode
 
 import uvicorn
 from starlette.applications import Starlette
 from starlette.concurrency import iterate_in_threadpool, run_in_threadpool
 from starlette.requests import Request
-from starlette.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
+from starlette.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from starlette.routing import Route
 
 from src.access.policy import AccessPolicy, PolicySource, Principal
@@ -48,7 +50,7 @@ from src.files.scan import ScanReader, ScanRefused, scan_pages, vlm_factory
 from src.files.excel_flow import ExcelFlow
 from src.files.review import ReviewFlow
 from src.files.uploads import FileLinks, UploadStore, media_type as file_media_type
-from src.gateway.documents import DocumentLinks, media_type, parse_path_map
+from src.gateway.documents import RAW_PARAM, VIEWER_CSP, DocumentLinks, media_type, parse_path_map, viewer_page, viewer_title
 from src.gateway.summary import CANCELLED, MARKERS as SUMMARY_MARKERS, summary_plan, summary_reply
 from src.map.clarify import MARKER as CLARIFY_MARKER, Clarifier
 from src.store.base import Filters, access_allows
@@ -647,8 +649,20 @@ def create_app(assistant_factory, api_key: str, links: Optional[DocumentLinks] =
             return PlainTextResponse("Liên kết không hợp lệ hoặc tài liệu không được phép mở.", status_code=403)
         if status != 200 or path is None:
             return PlainTextResponse("Không tìm thấy file gốc của tài liệu này trên máy chủ.", status_code=404)
-        return FileResponse(path, media_type=media_type(path), filename=name, content_disposition_type="inline",
-                            headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
+        kind = media_type(path)
+        if q.get(RAW_PARAM) or kind != "application/pdf":
+            return FileResponse(path, media_type=kind, filename=name, content_disposition_type="inline",
+                                headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+                                         "Referrer-Policy": "no-referrer"})
+        # PDF: trang xem có tên tab đúng (Title trong nhiều file PDF lỗi bảng mã TCVN3), nhúng file gốc qua ?raw=1.
+        # Liên kết tương đối giữ nguyên chữ ký; mỗi lần tải file gốc vẫn kiểm lại chữ ký, hạn dùng và quyền như trên.
+        doc = await run_in_threadpool(lambda: assistant_factory().store.get_documents([doc_id]).get(doc_id))
+        raw = "?" + urlencode([*((k, v) for k, v in q.multi_items() if k != RAW_PARAM), (RAW_PARAM, "1")])
+        nonce = secrets.token_urlsafe(16)
+        page = viewer_page(viewer_title(doc.so_hieu if doc else "", name), raw, nonce)
+        return HTMLResponse(page, headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+                                           "Referrer-Policy": "no-referrer",
+                                           "Content-Security-Policy": VIEWER_CSP.format(nonce=nonce)})
 
     async def result_file(request: Request):
         """Tải file kết quả (Excel đã chuẩn hóa): liên kết ký theo người dùng, có hạn dùng."""

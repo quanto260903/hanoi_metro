@@ -176,6 +176,7 @@ def test_document_link_bound_to_user_and_rechecked_on_open(labelled, tmp_path):
     links = DocumentLinks.create("bi-mat", "http://127.0.0.1:8766", [tmp_path / "goc"], lambda _: False)
     other = urlsplit(links.url(BB_ID, "a.pdf", "1", user_key("nv.vt@vidu.vn"), 3600))
     assert client.get(f"{other.path}?{other.query}").status_code == 403, "người phòng khác không mở được dù chữ ký đúng"
+    assert client.get(f"{other.path}?{other.query}&raw=1").status_code == 403, "file gốc (?raw=1) cũng kiểm quyền"
     old = f"/tai-lieu/{BB_ID}/a.pdf?k={links.sign(BB_ID)}"
     assert client.get(old).status_code == 403, "khi bật phân quyền, liên kết không gắn người dùng bị từ chối"
 

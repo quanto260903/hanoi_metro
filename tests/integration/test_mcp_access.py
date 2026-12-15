@@ -1,6 +1,7 @@
 """MCP theo người dùng: email qua header chỉ được tin khi kèm đúng khóa; mọi công cụ lọc theo quyền người gọi."""
 
 import json
+import re
 from typing import Dict
 
 import anyio
@@ -121,3 +122,44 @@ def test_without_http_headers_tools_stay_locked(mcp_on):
     """stdio / gọi trực tiếp: không có header người dùng → khóa như trước."""
     result = anyio.run(lambda: mcp_server.server.call_tool("list_documents", {}))
     assert "".join(getattr(c, "text", "") for c in result.content) == mcp_server.MCP_LOCKED
+
+
+def _links_in(text: str):
+    """[(doc_id, u, e, k)] của mọi liên kết Markdown /tai-lieu/ trong kết quả công cụ."""
+    from urllib.parse import parse_qs, urlparse
+    out = []
+    for url in re.findall(r"\]\((http://[^)\s]+)\)", text):
+        parsed = urlparse(url)
+        q = parse_qs(parsed.query)
+        out.append((parsed.path.split("/")[2], q.get("u", [""])[0], q.get("e", [""])[0], q.get("k", [""])[0]))
+    return out
+
+
+def test_sources_are_clickable_links_signed_for_the_caller(mcp_on, indexed_store, monkeypatch):
+    """Nguồn là liên kết Markdown tới gateway, ký cho đúng người gọi: agent chỉ chép lại, không phải tự tạo đường dẫn."""
+    from src.access.policy import user_key
+    from src.gateway.documents import DocumentLinks
+    cv_id, _ = mcp_on
+    links = DocumentLinks.create("khoa-ky-thu", "http://gw.vidu:8767", [ROOT], lambda d: False)
+    monkeypatch.setattr(mcp_server, "doc_links", lambda: links)
+    me = user_key("nv.vt@vidu.vn")
+
+    listed = _call(_user("nv.vt@vidu.vn"), "list_documents", {})
+    found = _call(_user("nv.vt@vidu.vn"), "search_documents", {"query": "916/CV-VT&QLPT"})
+    read = _call(_user("nv.vt@vidu.vn"), "read_document", {"document": cv_id})
+    for text in (listed, found, read):
+        got = _links_in(text)
+        assert got and all(d == cv_id and u == me for d, u, _, _ in got), text
+        # chữ ký hợp lệ với gateway (403 = sai chữ ký; ở đây không có file gốc nên 404)
+        for d, u, e, k in got:
+            assert links.resolve(indexed_store, d, k, u, e, can_open=lambda *_: True)[0] != 403
+    assert "**Nguồn:**" in found and "NGUYÊN VĂN" in found
+    # người khác cầm liên kết của nv.vt: chữ ký không khớp người đó
+    d, _, e, k = _links_in(read)[0]
+    assert links.resolve(indexed_store, d, k, user_key("ld@vidu.vn"), e, can_open=lambda *_: True)[0] == 403
+
+
+def test_without_link_base_url_sources_stay_plain_text(mcp_on, monkeypatch):
+    monkeypatch.setattr(mcp_server, "doc_links", lambda: None)
+    found = _call(_user("nv.vt@vidu.vn"), "search_documents", {"query": "916/CV-VT&QLPT"})
+    assert "**Nguồn:**" in found and "http" not in found

@@ -10,9 +10,14 @@ Phân quyền (ACCESS_CONTROL=on): LibreChat gửi email người đăng nhập 
 ("{{LIBRECHAT_USER_EMAIL}}", LibreChat tự mở kết nối riêng cho từng người khi header có biến người dùng) kèm
 "Authorization: Bearer <MCP_API_KEY>". Header email chỉ được tin khi khóa đúng; mọi công cụ chạy với Filters quyền
 của người đó và chức năng vai trò cho phép, giống gateway. stdio không có header → khóa.
+
+Liên kết mở tài liệu gốc: nguồn trong kết quả công cụ là liên kết Markdown tới gateway (/tai-lieu/…), ký riêng cho người
+gọi và hết hạn như gateway (DOC_LINK_TTL_HOURS). Agent chỉ chép lại, không phải tự tạo đường dẫn. Cần DOC_LINK_BASE_URL
+= địa chỉ gateway mà trình duyệt người dùng mở được (MCP chạy cổng khác nên không tự suy ra); thiếu → nguồn dạng chữ.
 """
 
 import argparse
+import copy
 import functools
 import hmac
 import logging
@@ -25,10 +30,11 @@ from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 
 from src.access.policy import AccessPolicy, PolicySource, Principal
-from src.agent.assistant import Answer, format_listing
+from src.agent.assistant import Answer, DocumentAssistant, Linker, Source, cite_text, format_listing
 from src.agent.errors import user_message
 from src.config import settings
-from src.gateway.server import NOT_REGISTERED, AccessLog
+from src.gateway.documents import DocumentLinks
+from src.gateway.server import NOT_REGISTERED, AccessLog, document_links
 from src.runtime import build_runtime
 from src.store.base import Filters
 
@@ -44,7 +50,10 @@ server = MCPServer(
         "Công cụ tra cứu kho tài liệu nội bộ Công ty TNHH MTV Đường sắt Hà Nội (công văn, quyết định, biên bản, "
         "quy trình vận hành – bảo trì, định mức...). Dùng search_documents để lấy đoạn trích kèm nguồn rồi tự trả lời, "
         "hoặc ask_documents để nhận câu trả lời có trích dẫn. Luôn giữ trích dẫn [n] và danh sách nguồn khi trả lời người dùng. "
-        "Dùng list_documents cho câu hỏi liệt kê / thống kê, summarize_document để tóm tắt, draft_report để soạn dự thảo."
+        "Dùng list_documents cho câu hỏi liệt kê / thống kê, summarize_document để tóm tắt, draft_report để soạn dự thảo. "
+        "Nguồn trong kết quả công cụ là liên kết Markdown dạng [tên văn bản](http://...) mở được file gốc: khi trích dẫn, "
+        "chép NGUYÊN VĂN các liên kết đó (cả phần trong ngoặc tròn). Không tự tạo hay sửa đường dẫn, không dùng tên file "
+        "làm đường dẫn; văn bản nào không có liên kết thì ghi số hiệu và tên file dạng chữ."
     ),
 )
 
@@ -91,6 +100,41 @@ def current_policy() -> AccessPolicy:
 @functools.lru_cache(maxsize=1)
 def access_log() -> AccessLog:
     return AccessLog(_project_path(settings.agent.access_log))
+
+
+@functools.lru_cache(maxsize=1)
+def doc_links() -> Optional[DocumentLinks]:
+    """Bộ ký liên kết /tai-lieu/… của gateway (cùng khóa DOC_LINK_SECRET). Không có DOC_LINK_BASE_URL thì không tạo
+    liên kết: địa chỉ mặc định suy từ GATEWAY_HOST:PORT là địa chỉ nội bộ, người dùng bấm vào sẽ không mở được."""
+    cfg = settings.agent
+    if not cfg.doc_link_base_url:
+        return None
+    return document_links(runtime.blocklist, cfg.gateway_host, cfg.gateway_port)
+
+
+def linker_for(principal: Optional[Principal]) -> Optional[Linker]:
+    """Liên kết mở file cho người gọi, như gateway: bật phân quyền → gắn người dùng và có hạn dùng (gateway kiểm lại
+    quyền lúc mở); tắt phân quyền → liên kết không gắn người dùng."""
+    links = doc_links()
+    if links is None:
+        return None
+    if principal is None:
+        return links.url
+    ttl = int(settings.agent.doc_link_ttl_hours * 3600)
+    return lambda doc_id, name, pages: links.url(doc_id, name, pages, principal.user_key, ttl)
+
+
+def _assistant(linker: Optional[Linker]) -> DocumentAssistant:
+    """Bản sao nhẹ của trợ lý cho riêng lần gọi này, để khối Nguồn mang liên kết của người gọi (gateway làm y như vậy)."""
+    if linker is None:
+        return runtime.assistant
+    assistant = copy.copy(runtime.assistant)
+    assistant.linker = linker
+    return assistant
+
+
+COPY_SOURCES = ("Khi dùng các đoạn trên để trả lời: trích dẫn [n] theo số ở đầu đoạn và cuối câu trả lời chép NGUYÊN VĂN "
+                "các dòng Nguồn tương ứng (giữ nguyên liên kết Markdown, không sửa đường dẫn).")
 
 
 @dataclass(frozen=True)
@@ -145,11 +189,12 @@ def clarify_request(scope: Optional[Filters], *texts: str) -> str:
     return ""
 
 
-Work = Callable[[Optional[Filters]], Tuple[str, List[str]]]
+Work = Callable[[Optional[Filters], Optional[Linker]], Tuple[str, List[str]]]
 
 
 async def _guard(ctx: Optional[Context], tool: str, work: Work, *texts: str) -> str:
-    """Chạy công cụ trong phạm vi quyền của người gọi. work(filters quyền | None) → (nội dung, doc_id đã trả)."""
+    """Chạy công cụ trong phạm vi quyền của người gọi.
+    work(filters quyền | None, liên kết mở file của người gọi | None) → (nội dung, doc_id đã trả)."""
     caller = identify(_headers(ctx))
     principal = caller.principal
     if principal is not None and not caller.refusal and TOOL_FEATURE[tool] not in principal.features:
@@ -163,7 +208,8 @@ async def _guard(ctx: Optional[Context], tool: str, work: Work, *texts: str) -> 
         ask = await _run(lambda: clarify_request(scope, *texts))
         if ask:
             return ask
-        text, doc_ids = await _run(lambda: work(scope))
+        linker = linker_for(principal)
+        text, doc_ids = await _run(lambda: work(scope, linker))
     except Exception as e:
         return user_message(e)
     if principal is not None:
@@ -186,7 +232,7 @@ def _answer(answer: Answer) -> Tuple[str, List[str]]:
 ))
 async def search_documents(query: str, loai_vb: Optional[List[str]] = None, year_from: Optional[int] = None,
                            year_to: Optional[int] = None, limit: int = 8, ctx: Optional[Context] = None) -> str:
-    def work(scope: Optional[Filters]) -> Tuple[str, List[str]]:
+    def work(scope: Optional[Filters], linker: Optional[Linker]) -> Tuple[str, List[str]]:
         f = _with_access(_filters(loai_vb, year_from, year_to), scope)
         res = runtime.assistant.search(query, f, k=max(1, min(limit, 20)))
         if not res.evidence:
@@ -196,15 +242,29 @@ async def search_documents(query: str, loai_vb: Optional[List[str]] = None, year
             for ev in res.evidence
         ]
         warn = "".join(f"> Nhánh '{b}' đang lỗi; kết quả chưa đầy đủ.\n" for b in res.degraded)
-        return warn + "\n\n---\n\n".join(parts), list(dict.fromkeys(ev.chunk.doc_id for ev in res.evidence))
+        return (warn + "\n\n---\n\n".join(parts) + "\n\n---\n\n" + _search_sources(res.evidence, linker),
+                list(dict.fromkeys(ev.chunk.doc_id for ev in res.evidence)))
     return await _guard(ctx, "search_documents", work, query)
+
+
+def _search_sources(evidence, linker: Optional[Linker]) -> str:
+    """Khối Nguồn cuối kết quả tìm: mỗi văn bản một dòng (các số [n] của nó), liên kết mở tới trang của đoạn đầu tiên."""
+    ranks: dict = {}
+    for ev in evidence:
+        ranks.setdefault(ev.chunk.doc_id, (ev, []))[1].append(ev.rank)
+    lines = []
+    for ev, ns in ranks.values():
+        head = f"{ev.doc.so_hieu} – " if ev.doc.so_hieu else ""
+        src = Source(ns[0], f"{head}{ev.doc.source_file}", ev.chunk.doc_id, ev.chunk.chunk_id, ev.doc.source_file, ev.pages)
+        lines.append(f"- {''.join(f'[{n}]' for n in ns)} {cite_text(src, linker)}, trang {ev.pages}")
+    return "**Nguồn:**\n" + "\n".join(lines) + ("\n\n" + COPY_SOURCES if linker else "")
 
 
 @server.tool(description="Hỏi đáp trên kho tài liệu nội bộ; trả lời bằng LLM đã cấu hình (hiện qua API, có kiểm tra danh sách chặn tài liệu mật), có trích dẫn [n] và danh sách nguồn (file, trang).")
 async def ask_documents(question: str, loai_vb: Optional[List[str]] = None, year_from: Optional[int] = None,
                         year_to: Optional[int] = None, ctx: Optional[Context] = None) -> str:
-    return await _guard(ctx, "ask_documents", lambda scope: _answer(
-        runtime.assistant.ask(question, _with_access(_filters(loai_vb, year_from, year_to), scope))), question)
+    return await _guard(ctx, "ask_documents", lambda scope, linker: _answer(
+        _assistant(linker).ask(question, _with_access(_filters(loai_vb, year_from, year_to), scope))), question)
 
 
 @server.tool(description=(
@@ -213,8 +273,8 @@ async def ask_documents(question: str, loai_vb: Optional[List[str]] = None, year
 ))
 async def summarize_document(document: str, style: Literal["ngan", "gach_dau_dong", "chi_tiet"] = "chi_tiet", focus: str = "",
                              ctx: Optional[Context] = None) -> str:
-    return await _guard(ctx, "summarize_document", lambda scope: _answer(
-        runtime.assistant.summarize(document, style, focus, scope)), document, focus)
+    return await _guard(ctx, "summarize_document", lambda scope, linker: _answer(
+        _assistant(linker).summarize(document, style, focus, scope)), document, focus)
 
 
 @server.tool(description=(
@@ -224,7 +284,7 @@ async def summarize_document(document: str, style: Literal["ngan", "gach_dau_don
 async def draft_report(topic: str, report_type: Literal["bao_cao", "to_trinh", "cong_van", "tong_hop"] = "bao_cao",
                        documents: Optional[List[str]] = None, recipient: str = "", unit: str = "", instructions: str = "",
                        ctx: Optional[Context] = None) -> str:
-    return await _guard(ctx, "draft_report", lambda scope: _answer(runtime.assistant.draft_report(
+    return await _guard(ctx, "draft_report", lambda scope, linker: _answer(_assistant(linker).draft_report(
         topic, report_type, documents, recipient, unit, instructions, scope)), topic, instructions)
 
 
@@ -234,18 +294,30 @@ async def draft_report(topic: str, report_type: Literal["bao_cao", "to_trinh", "
 ))
 async def list_documents(keyword: str = "", loai_vb: Optional[List[str]] = None, year_from: Optional[int] = None,
                          year_to: Optional[int] = None, limit: int = 50, ctx: Optional[Context] = None) -> str:
-    def work(scope: Optional[Filters]) -> Tuple[str, List[str]]:
+    def work(scope: Optional[Filters], linker: Optional[Linker]) -> Tuple[str, List[str]]:
         f = _with_access(_filters(loai_vb, year_from, year_to), scope)
         docs, total = runtime.store.list_documents(f, keyword=keyword, limit=max(1, min(limit, 500)))
-        return format_listing(docs, total), [d.doc_id for d in docs]
+        text = format_listing(docs, total, linker)
+        if docs and linker:
+            text += ("\n\nCột File là liên kết mở file gốc: khi nêu văn bản cho người dùng, chép NGUYÊN VĂN liên kết đó "
+                     "(không sửa đường dẫn).")
+        return text, [d.doc_id for d in docs]
     return await _guard(ctx, "list_documents", work, keyword)
 
 
 @server.tool(description="Đọc nguyên văn một văn bản (metadata + nội dung theo trang). `document`: số hiệu, doc_id hoặc mô tả.")
 async def read_document(document: str, page_from: Optional[int] = None, page_to: Optional[int] = None,
                         ctx: Optional[Context] = None) -> str:
-    return await _guard(ctx, "read_document", lambda scope: _answer(
-        runtime.assistant.read_document(document, page_from, page_to, scope)))
+    def work(scope: Optional[Filters], linker: Optional[Linker]) -> Tuple[str, List[str]]:
+        answer = runtime.assistant.read_document(document, page_from, page_to, scope)
+        text, ids = _answer(answer)
+        doc = answer.document
+        if doc is not None:
+            head = f"{doc.so_hieu} – " if doc.so_hieu else ""
+            src = Source(1, f"{head}{doc.source_file}", doc.doc_id, "", doc.source_file, str(page_from or 1))
+            text += f"\n\n**Nguồn:** {cite_text(src, linker)}"
+        return text, ids
+    return await _guard(ctx, "read_document", work)
 
 
 def main() -> None:
