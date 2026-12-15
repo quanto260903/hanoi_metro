@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from src.agent.llm import ToolCall
-from src.agent.web import QueryGuard, QueryRejected, WebAuditLog, WebPage, WebSearch, WebUnavailable
+from src.agent.web import QueryGuard, QueryRejected, WebAuditLog, WebPage, WebSearch, WebUnavailable, on_domains
 from src.indexing.indexer import BlockedDocumentError, BlocklistNotConfigured
 from src.indexing.models import DocRecord
 from src.store.base import Filters
@@ -39,6 +39,8 @@ class WebTools:
     # đọc trang PDF scan (WEB_PDF_OCR): src.files.scan.ScanReader – VLM có sổ chi phí (đọc lại cùng file không tốn) hoặc
     # RapidOCR trên máy; None = báo là bản scan, không đọc
     ocr: Optional[object] = None
+    # WEB_SNIPPET_ONLY_DOMAINS: trang chặn chương trình tự động / tải nội dung bằng JavaScript → chỉ dùng đoạn trích
+    snippet_only: Sequence[str] = ()
 
 
 @dataclass
@@ -202,7 +204,8 @@ class Toolbox:
         rows = []
         for h in hits:
             src = self._web_source(h.title, h.url)
-            rows.append(f"[{src.label}] {h.title}\n{h.url}\n{h.snippet}")
+            mark = " (chỉ có đoạn trích – trang không cho đọc toàn văn)" if on_domains(h.url, self.web.snippet_only) else ""
+            rows.append(f"[{src.label}] {h.title}{mark}\n{h.url}\n{h.snippet}")
         return "\n\n".join(rows)
 
     def web_fetch(self, url: str = "", find: str = "", page: Optional[int] = None) -> str:
@@ -211,6 +214,9 @@ class Toolbox:
         if src is None:
             self.web.audit.write(self.user, "doc", url[:300], "tu_choi")
             return "Chỉ đọc được trang đã có trong kết quả web_search hoặc tệp đính kèm của trang đã đọc."
+        if on_domains(url, self.web.snippet_only):        # không gửi yêu cầu ra ngoài: biết trước là không đọc được
+            return (f"Trang [{src.label}] không cho đọc toàn văn tự động; chỉ dùng đoạn trích trong kết quả tìm. Tìm bản "
+                    "chính thức trên vanban.chinhphu.vn hoặc congbao.chinhphu.vn (web_search kèm số hiệu văn bản).")
         try:
             doc = self.web.client.fetch(url)
         except (QueryRejected, WebUnavailable) as e:

@@ -137,14 +137,26 @@ _EXTERNAL_LAW = re.compile(r"\b(?:thong tu|nghi dinh|nghi quyet cua chinh phu|lu
 _COMPARE = re.compile(r"\b(?:so sanh|doi chieu|doi sanh|khop|phu hop|trai (?:voi|luat|quy)|mau thuan|khac (?:gi|nhau|biet)|"
                       r"co dung|dung voi|tuan thu|dap ung|con hieu luc|het hieu luc|bi thay the|cap nhat theo|sai lech|"
                       r"vuot|thap hon|cao hon)\b")
-_WEB = re.compile(r"\b(?:tren mang|tren internet|tren web|tim tren google|tra cuu (?:ngoai|tren mang)|nguon ben ngoai)\b")
+_WEB = re.compile(r"\b(?:tren mang|tren internet|tren web|tim tren google|tra cuu (?:ngoai|tren mang|web)|nguon ben ngoai|"
+                  r"web ?search|search(?: tren)? (?:web|mang|google|internet)|tra web|tim (?:tren |tren mang |)web|"
+                  r"tra google|search google)\b")
+# đấu thầu là lĩnh vực luật bên ngoài (Luật Đấu thầu, nghị định hướng dẫn): hỏi về gói thầu kèm "luật / quy định" là
+# cần tra văn bản pháp luật hiện hành chứ không chỉ kho nội bộ
+_PROCUREMENT = re.compile(r"\b(?:dau thau|goi thau|lua chon nha thau|chi dinh thau|chao hang canh tranh|ho so moi thau|"
+                          r"ke hoach lua chon nha thau)\b")
+# nhờ tư vấn / hỏi căn cứ pháp lý, thủ tục phải làm theo luật
+_ADVISE = re.compile(r"\b(?:tu van|can cu(?: phap ly)?|co so phap ly|theo (?:luat|quy dinh|phap luat)|"
+                     r"lam theo (?:luat|quy dinh)|ap dung (?:luat|quy dinh|van ban)|quy dinh nao|"
+                     r"luat (?:nao|gi|ra sao|the nao|lieu|liec)|thu tuc|trinh tu|phai lam gi|can lam gi|nhung gi)\b")
 
 
 def needs_agent(text: str) -> bool:
     """Câu cần vừa tra kho nội bộ vừa tra văn bản pháp luật bên ngoài: nhắc tới văn bản pháp luật (thông tư, nghị định,
-    luật, QCVN…) KÈM ý so sánh / đối chiếu / kiểm tra hiệu lực, hoặc nói rõ tra trên mạng. Câu hỏi thường về thông tư đã
+    luật, QCVN…) hoặc đấu thầu KÈM ý so sánh / đối chiếu / kiểm tra hiệu lực / nhờ tư vấn, hỏi căn cứ, thủ tục; hoặc nói
+    rõ tra trên mạng ("search web", "tìm trên google"). Lệnh /web buộc đi agent (gateway). Câu hỏi thường về thông tư đã
     có trong kho ("Thông tư 25 quy định gì?") vẫn đi luồng tra cứu một lượt – rẻ và đã đo."""
     words = fold(text or "")
     if _WEB.search(words):
         return True
-    return bool(_EXTERNAL_LAW.search(words) and _COMPARE.search(words))
+    legal = _EXTERNAL_LAW.search(words) or _PROCUREMENT.search(words)
+    return bool(legal and (_COMPARE.search(words) or _ADVISE.search(words)))

@@ -107,6 +107,26 @@ class QueryGuard:
         return q
 
 
+def _host_in(host: str, domain: str) -> bool:
+    return host == domain or host.endswith("." + domain)
+
+
+def domain_rank(url: str, domains: Sequence[str]) -> int:
+    """Vị trí trang đầu tiên trong danh sách khớp với địa chỉ (danh sách xếp theo ưu tiên); không khớp → cuối."""
+    host = (urlparse(url).hostname or "").lower()
+    return next((i for i, d in enumerate(domains) if _host_in(host, d)), len(domains))
+
+
+def on_domains(url: str, domains: Sequence[str]) -> bool:
+    host = (urlparse(url).hostname or "").lower()
+    return any(_host_in(host, d) for d in domains)
+
+
+def site_domains(domains: Sequence[str]) -> List[str]:
+    """Tên miền cho bộ lọc site: – bỏ tên miền con đã có tên miền cha trong danh sách (vanban.chinhphu.vn ⊂ chinhphu.vn)."""
+    return [d for d in domains if not any(o != d and _host_in(d, o) for o in domains)]
+
+
 def host_allowed(url: str, domains: Sequence[str]) -> bool:
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https"):
@@ -114,7 +134,7 @@ def host_allowed(url: str, domains: Sequence[str]) -> bool:
     host = (parsed.hostname or "").lower()
     if not domains:
         return bool(host)
-    return any(host == d or host.endswith("." + d) for d in domains)
+    return any(_host_in(host, d) for d in domains)
 
 
 # ---------------------------------------------------------------- HTML → chữ
@@ -257,7 +277,7 @@ class SearxngClient:
 
     def search(self, query: str) -> List[WebHit]:
         # SearXNG lọc theo trang bằng cú pháp site: của từng máy tìm; vẫn lọc lại kết quả vì không phải máy nào cũng hiểu
-        sites = " OR ".join(f"site:{d}" for d in self.domains[:6])
+        sites = " OR ".join(f"site:{d}" for d in site_domains(self.domains)[:8])
         q = f"{query} ({sites})" if sites else query
         try:
             r = self.http.get(f"{self.base_url}/search", params={"q": q, "format": "json", "language": "vi"})
@@ -274,9 +294,9 @@ class SearxngClient:
             seen.add(url)
             hits.append(WebHit(" ".join(str(item.get("title") or "").split()), url,
                                " ".join(str(item.get("content") or "").split())[:400]))
-            if len(hits) >= self.max_results:
-                break
-        return hits
+        # nguồn chính thức lên trước; cùng mức ưu tiên giữ thứ tự liên quan của máy tìm (sort ổn định)
+        hits.sort(key=lambda h: domain_rank(h.url, self.domains))
+        return hits[: self.max_results]
 
     def fetch(self, url: str) -> WebPage:
         if not host_allowed(url, self.domains):

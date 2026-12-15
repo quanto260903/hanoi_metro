@@ -73,3 +73,13 @@ def test_out_of_scope_is_refused_before_agent_runs(indexed_store):
     client, llm = _client(indexed_store, scope=Scope())
     text = _content(_ask(client, "Thời tiết hôm nay có phù hợp với thông tư về an toàn lao động không"))
     assert text == OUT_OF_SCOPE_REPLY and llm.chats == 0 and llm.calls == []
+
+
+def test_web_command_forces_agent_and_falls_back_when_off(indexed_store):
+    client, llm = _client(indexed_store)
+    text = _content(_ask(client, "/web thiết bị DC Duy Tân bị hỏng"))
+    assert llm.chats == 2 and "Switch hỏng [1]" in text
+    client, llm = _client(indexed_store, agent_mode=False)
+    text = _content(_ask(client, "/web Thiết bị nào tại DC Duy Tân bị hỏng?"))
+    assert llm.chats == 0 and text.startswith("Cisco Switch N3K93180 bị hỏng [1].")
+    assert "`/web <câu hỏi>`" in _content(_ask(client, "/web"))

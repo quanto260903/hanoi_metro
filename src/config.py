@@ -278,7 +278,11 @@ DEFAULT_PUBLIC_ISSUERS = (
     "CP,TTG,CTN,QH,UBTVQH,VPCP,UBND,HĐND,HDND,NHNN,KTNN,TANDTC,VKSNDTC,"
     "BGTVT,BXD,BTC,BKHĐT,BKHDT,BCA,BQP,BLĐTBXH,BLDTBXH,BTNMT,BCT,BNV,BTP,BYT,BTTTT,BKHCN,BNNPTNT,BGDĐT,BGDDT,BVHTTDL"
 )
-DEFAULT_ALLOWED_DOMAINS = "vbpl.vn,chinhphu.vn,vanban.chinhphu.vn,thuvienphapluat.vn,moc.gov.vn,mt.gov.vn,hanoi.gov.vn"
+# thứ tự = thứ tự ưu tiên khi xếp kết quả tìm: nguồn chính thức của Nhà nước trước (Công báo, Cổng TTĐT Chính phủ)
+DEFAULT_ALLOWED_DOMAINS = "vanban.chinhphu.vn,congbao.chinhphu.vn,datafiles.chinhphu.vn,chinhphu.vn,moc.gov.vn,mt.gov.vn,hanoi.gov.vn,vbpl.vn,thuvienphapluat.vn"
+# trang chặn chương trình tự động (thuvienphapluat.vn: Cloudflare "Just a moment…") hoặc tải nội dung bằng JavaScript
+# (vbpl.vn): chỉ dùng tiêu đề + đoạn trích trong kết quả tìm, không gửi yêu cầu đọc trang
+DEFAULT_SNIPPET_ONLY_DOMAINS = "thuvienphapluat.vn,vbpl.vn"
 
 
 class AgentConfig(BaseModel):
@@ -429,7 +433,13 @@ class AgentConfig(BaseModel):
     )
     web_allowed_domains: str = Field(
         default_factory=lambda: os.getenv("WEB_ALLOWED_DOMAINS", DEFAULT_ALLOWED_DOMAINS),
-        description="Các trang (cách nhau bởi dấu phẩy, gồm cả tên miền con) agent được lấy kết quả và đọc nội dung"
+        description="Các trang (cách nhau bởi dấu phẩy, gồm cả tên miền con) agent được lấy kết quả và đọc nội dung; "
+                    "thứ tự là thứ tự ưu tiên khi xếp kết quả tìm (đặt nguồn chính thức lên trước)"
+    )
+    web_snippet_only_domains: str = Field(
+        default_factory=lambda: os.getenv("WEB_SNIPPET_ONLY_DOMAINS", DEFAULT_SNIPPET_ONLY_DOMAINS),
+        description="Trang chỉ dùng tiêu đề + đoạn trích trong kết quả tìm, agent không đọc toàn văn (trang chặn chương "
+                    "trình tự động hoặc nội dung tải bằng JavaScript); trống = đọc mọi trang được phép"
     )
     web_public_issuers: str = Field(
         default_factory=lambda: os.getenv("WEB_PUBLIC_ISSUERS", DEFAULT_PUBLIC_ISSUERS),

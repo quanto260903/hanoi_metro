@@ -195,7 +195,9 @@ Công cụ:
 Cách làm:
 1. Luôn tìm trong kho nội bộ trước. Đọc văn bản nội bộ liên quan nhất để biết nó căn cứ / dẫn chiếu văn bản pháp luật nào.
 2. Chỉ tra web khi cần văn bản pháp luật công khai bên ngoài (luật, nghị định, thông tư, quy chuẩn…) mà kho nội bộ không có,
-   hoặc để kiểm tra văn bản đó còn hiệu lực / đã bị thay thế chưa.
+   hoặc để kiểm tra văn bản đó còn hiệu lực / đã bị thay thế chưa. Căn cứ chính là nguồn chính thức của Nhà nước
+   (vanban.chinhphu.vn, congbao.chinhphu.vn, cổng của các Bộ); kết quả ghi "chỉ có đoạn trích" thì chỉ dùng đoạn trích để
+   biết số hiệu, ngày, văn bản thay thế – không đọc trang đó, tìm bản chính thức để đọc toàn văn.
 3. Câu tìm kiếm web CHỈ gồm tên loại, số hiệu, năm và chủ đề chung của văn bản pháp luật cần tra. TUYỆT ĐỐI KHÔNG đưa vào câu
    tìm kiếm: nội dung văn bản nội bộ, số hiệu văn bản nội bộ, tên người, tên phòng ban, số liệu, gói thầu, địa điểm cụ thể
    của công ty. Công cụ từ chối câu vi phạm thì viết lại câu ngắn hơn, chung hơn.

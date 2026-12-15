@@ -71,6 +71,8 @@ HELP = """**Trợ lý tài liệu Hanoi Metro** – cách dùng:
 - `/tomtat <số hiệu hoặc mô tả văn bản>` – tóm tắt (thêm *ngắn* hoặc *gạch đầu dòng* để đổi kiểu)
 - `/baocao <chủ đề>` – soạn dự thảo; ghi *tờ trình*, *công văn*, *tổng hợp* để đổi loại; ghi số hiệu để dùng làm căn cứ
 - `/lietke <điều kiện>` – liệt kê đầy đủ, ví dụ: */lietke quyết định năm 2024 về bảo hiểm*
+- `/web <câu hỏi>` – tra cả kho nội bộ lẫn văn bản pháp luật chính thức trên web, ví dụ: */web gói thầu bảo trì thang máy
+  cần làm theo quy định đấu thầu nào*
 - `/phongban` – xem / khai báo đơn vị công tác (`/phongban KHDA Nguyễn Văn A`); trưởng phòng: `/choduyet`, `/duyet <email>`"""
 
 GREETING_REPLY = ("Xin chào! Mình là trợ lý tra cứu tài liệu nội bộ Hanoi Metro. Bạn cứ hỏi về công văn, quyết định, "
@@ -254,6 +256,12 @@ def _dispatch(assistant: DocumentAssistant, model: str, feature: str, turns: Lis
             model, text, feature = "hanoi-metro-tom-tat", rest, "tom_tat"
         elif name in ("baocao", "soanthao", "bc"):
             model, text, feature = "hanoi-metro-soan-thao", rest, "soan_thao"
+        elif name in ("web", "agent"):
+            if not rest:
+                return Plan(direct=HELP)
+            if model == "hanoi-metro-hoi-dap" and assistant.agent_ready:
+                return _agent(assistant, turns[:-1] + [Turn("user", rest)], filters, user)
+            text = rest                         # agent đang tắt: trả lời từ kho nội bộ như câu hỏi thường
         elif name in ("lietke", "lk"):
             if features is not None and "liet_ke" not in features:
                 return Plan(direct=_denied("liet_ke"))

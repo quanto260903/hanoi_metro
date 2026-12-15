@@ -97,7 +97,8 @@ def test_search_filters_results_to_allowed_sites_and_limits_count():
         ]})
 
     hits = _client(handler).search("Thông tư 25/2023/TT-BGTVT")
-    assert [h.url for h in hits] == ["https://vbpl.vn/tt25", "https://chinhphu.vn/nd15"]
+    # DOMAINS = [vbpl.vn, chinhphu.vn]: xếp theo thứ tự trang trước, rồi mới cắt theo max_results
+    assert [h.url for h in hits] == ["https://vbpl.vn/tt25", "https://vbpl.vn/khac"]
     assert hits[0].snippet == "Quy định an toàn"
     assert seen["format"] == "json" and "site:vbpl.vn" in seen["q"] and seen["q"].startswith("Thông tư 25/2023/TT-BGTVT")
 
@@ -176,3 +177,29 @@ def test_fetch_reads_pdf_pages_and_marks_scans_and_lists_html_attachments():
     doc = c.fetch("https://vbpl.vn/luat.pdf")
     assert doc.is_pdf and doc.title == "luat.pdf" and len(doc.pages) == 2 and doc.scan_pages == [1]
     assert "Pham vi dieu chinh" in doc.pages[0]
+
+
+# ---------------------------------------------------------------- ưu tiên nguồn chính thức
+def test_search_puts_official_sources_first_and_dedupes_site_filter():
+    from src.agent.web import site_domains
+    from src.config import DEFAULT_ALLOWED_DOMAINS
+    domains = DEFAULT_ALLOWED_DOMAINS.split(",")
+    assert site_domains(domains) == ["chinhphu.vn", "moc.gov.vn", "mt.gov.vn", "hanoi.gov.vn", "vbpl.vn", "thuvienphapluat.vn"]
+    seen = {}
+
+    def handler(request: httpx.Request):
+        seen.update(request.url.params)
+        return httpx.Response(200, json={"results": [
+            {"url": "https://thuvienphapluat.vn/luat95", "title": "TVPL 1"},
+            {"url": "https://thuvienphapluat.vn/hoi-dap", "title": "TVPL 2"},
+            {"url": "https://vbpl.vn/luat95", "title": "VBPL"},
+            {"url": "https://chinhphu.vn/tin", "title": "Tin Chính phủ"},
+            {"url": "https://vanban.chinhphu.vn/?docid=214604", "title": "Luật 95 – chính thức"},
+            {"url": "https://congbao.chinhphu.vn/luat95", "title": "Công báo"},
+        ]})
+
+    c = SearxngClient("http://searx.local", domains, max_results=4,
+                      client=httpx.Client(transport=httpx.MockTransport(handler)))
+    assert [h.title for h in c.search("Luật 95/2025/QH15")] == [
+        "Luật 95 – chính thức", "Công báo", "Tin Chính phủ", "VBPL"]
+    assert "site:chinhphu.vn" in seen["q"] and "site:vanban.chinhphu.vn" not in seen["q"]

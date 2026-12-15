@@ -151,6 +151,7 @@ class Runtime:
             audit=WebAuditLog(log),
             max_chars=a.web_fetch_max_chars,
             ocr=ocr,
+            snippet_only=[d.strip().lower() for d in a.web_snippet_only_domains.split(",") if d.strip()],
         )
 
     @cached_property

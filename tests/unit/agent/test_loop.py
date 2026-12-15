@@ -373,3 +373,43 @@ def test_excerpt_windows_and_notes():
     assert len(body) == 100 and note.startswith("Mới đọc 100/")
     body, note = excerpt(text, "phòng cháy", 100)
     assert note.startswith("Không thấy 'phòng cháy'")
+
+
+def test_snippet_only_sites_are_marked_and_never_fetched(indexed_store, tmp_path):
+    hits = [WebHit("Luật 95 – TVPL", "https://thuvienphapluat.vn/luat95", "Luật Đường sắt 2025 thay thế Luật 06/2017"),
+            WebHit("Luật 95 – chính thức", "https://vanban.chinhphu.vn/?docid=214604", "")]
+    web = FakeWeb(hits=hits)
+    tools = _web(tmp_path, web)
+    tools.snippet_only = ["thuvienphapluat.vn", "vbpl.vn"]
+    llm = ToolLLM(scripted(calls(("web_search", {"query": "Luật 95/2025/QH15"})),
+                           calls(("web_fetch", {"url": "https://thuvienphapluat.vn/luat95"})),
+                           ToolTurn("Luật 95 thay thế Luật 06 [W1].")))
+    a = _assistant(indexed_store, llm, web=tools)
+    text = "".join(a.run_stream(a.plan_agent(QUESTION)))
+    found = _tool_results(llm.turns[1])[0]
+    assert "[W1] Luật 95 – TVPL (chỉ có đoạn trích – trang không cho đọc toàn văn)" in found
+    assert "[W2] Luật 95 – chính thức\n" in found
+    assert _tool_results(llm.turns[2])[-1].startswith("Trang [W1] không cho đọc toàn văn tự động")
+    assert web.fetched == [], "không gửi yêu cầu tới trang chặn chương trình tự động"
+    assert "- [W1] [Luật 95 – TVPL](https://thuvienphapluat.vn/luat95)" in text, "đoạn trích vẫn là nguồn trích được"
+
+
+@pytest.mark.parametrize("text", [
+    "tư vấn từ A đến Z về gói thầu bảo trì thang máy, thang cuốn 2026, luật liếc thế nào trong tài liệu nội bộ, "
+    "tư vấn luôn cho tôi dựa trên các căn cứ, search web để tìm hiểu rõ về luật trước khi tư vấn cho tôi",
+    "Gói thầu bảo trì thang máy năm 2026 cần làm theo luật đấu thầu nào?",
+    "Lựa chọn nhà thầu bảo trì thang cuốn phải làm thủ tục gì",
+    "Căn cứ pháp lý của nghị định về bảo trì công trình là gì",
+    "web search quy chuẩn thang máy",
+])
+def test_needs_agent_for_advice_procurement_and_explicit_web(text):
+    assert needs_agent(text)
+
+
+@pytest.mark.parametrize("text", [
+    "Mạng internet ở ga Cát Linh bị lỗi ngày nào?",
+    "Gói thầu bảo trì thang máy năm 2025 do nhà thầu nào thực hiện?",     # tra kho nội bộ, không hỏi luật
+    "Ai ký quyết định phê duyệt kế hoạch lựa chọn nhà thầu năm 2026?",
+])
+def test_internal_procurement_facts_stay_single_pass(text):
+    assert not needs_agent(text)
