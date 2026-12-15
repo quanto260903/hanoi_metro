@@ -38,7 +38,7 @@ from src.access.registration import CHO_DUYET, COMMANDS, Registrations, handle_c
 from src.agent.assistant import DocumentAssistant, Plan
 from src.agent.draft import build_docx, file_name
 from src.agent.errors import user_message
-from src.agent.intent import TOM_TAT, TRA_CUU, detect, draft_topic, is_revision
+from src.agent.intent import TOM_TAT, TRA_CUU, detect, draft_topic, is_revision, needs_agent
 from src.agent.revise import parse_draft
 from src.agent.prompts import OUT_OF_SCOPE_REPLY
 from src.agent.relations import REFERS_BACK
@@ -231,11 +231,11 @@ def build_plan(assistant: DocumentAssistant, model: str, turns: List[Turn], filt
             return Plan(direct=_with_notes(clarified.ask, clarified.notes))
         turns = [Turn(r, x) for r, x in clarified.turns]
         notes = clarified.notes
-    return _attach_notes(_dispatch(assistant, model, feature, turns, filters, features), notes)
+    return _attach_notes(_dispatch(assistant, model, feature, turns, filters, features, user), notes)
 
 
 def _dispatch(assistant: DocumentAssistant, model: str, feature: str, turns: List[Turn], filters: Optional[Filters],
-              features: Optional[FrozenSet[str]]) -> Plan:
+              features: Optional[FrozenSet[str]], user: str = "") -> Plan:
     text = turns[-1].text
     # trả lời tin chọn văn bản / xác nhận tóm tắt văn bản dài ở lượt trước (src/gateway/summary.py)
     if len(turns) > 1 and turns[-2].role == "assistant" and (features is None or "tom_tat" in features):
@@ -275,6 +275,8 @@ def _dispatch(assistant: DocumentAssistant, model: str, feature: str, turns: Lis
         routed = _routed(assistant, turns, filters, features)
         if routed is not None:
             return routed
+    if model == "hanoi-metro-hoi-dap" and assistant.agent_ready and needs_agent(text):
+        return _agent(assistant, turns, filters, user)
     return assistant.plan_ask(text, filters, history=history_text(turns), search_query=search_query_for(turns))
 
 
@@ -317,10 +319,19 @@ def _routed(assistant: DocumentAssistant, turns: List[Turn], filters: Optional[F
     return assistant.plan_report(topic, kind, doc_refs=refs or None, filters=filters)
 
 
+def _agent(assistant: DocumentAssistant, turns: List[Turn], filters: Optional[Filters], user: str) -> Plan:
+    """Câu so sánh với văn bản pháp luật bên ngoài → vòng lặp agent (src/agent/loop.py). Câu ngoài phạm vi kho vẫn bị từ
+    chối trước, không gọi LLM; công cụ nội bộ luôn mang filters của người hỏi."""
+    text = turns[-1].text
+    if assistant.scope is not None and not extract_codes(text) and not assistant.scope.inside(text):
+        return Plan(direct=OUT_OF_SCOPE_REPLY)
+    return assistant.plan_agent(text, filters, history=history_text(turns), user=user)
+
+
 def _attach_notes(plan: Plan, notes: List[str]) -> Plan:
     if not notes:
         return plan
-    if plan.system:
+    if plan.system or plan.runner is not None:
         plan.notes[:0] = notes
     else:                                   # trả thẳng (không tìm thấy, liệt kê) không in ghi chú: gắn vào nội dung
         plan.direct = _with_notes(plan.direct, notes)
@@ -594,6 +605,13 @@ def create_app(assistant_factory, api_key: str, links: Optional[DocumentLinks] =
                     return
                 plan = with_word_file(build_plan(assistant, model, turns, filters, features, clarifier, email),
                                       files, principal.user_key)
+                if plan.runner is not None:         # agent: văn bản được dùng chỉ biết sau khi chạy xong
+                    try:
+                        yield from assistant.run_stream(plan)
+                    finally:
+                        if pol.enabled:
+                            access_log.write(principal, model, plan.doc_ids, "agent")
+                    return
                 if pol.enabled:
                     access_log.write(principal, model, plan.doc_ids, "ok")
                 yield from assistant.run_stream(plan)

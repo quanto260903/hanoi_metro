@@ -127,3 +127,24 @@ def draft_topic(text: str) -> str:
     lead = _TOPIC_LEAD.match(f, start)
     topic = t[lead.end():].strip(" ,.:;") if lead else ""
     return topic or t
+
+
+# ---------------------------------------------------------------- câu cần vòng lặp agent (src/agent/loop.py)
+# Văn bản pháp luật / quy định bên ngoài công ty (dạng bỏ dấu). "quy dinh" đơn lẻ không tính: kho nội bộ cũng đầy quy định.
+_EXTERNAL_LAW = re.compile(r"\b(?:thong tu|nghi dinh|nghi quyet cua chinh phu|luat|bo luat|quy chuan|tieu chuan "
+                           r"(?:quoc gia|viet nam|nganh)|qcvn|tcvn|van ban phap luat|van ban quy pham|quy dinh (?:cua )?"
+                           r"(?:nha nuoc|phap luat|chinh phu|bo|thanh pho)|cua bo (?:xay dung|giao thong)|cua chinh phu)\b")
+_COMPARE = re.compile(r"\b(?:so sanh|doi chieu|doi sanh|khop|phu hop|trai (?:voi|luat|quy)|mau thuan|khac (?:gi|nhau|biet)|"
+                      r"co dung|dung voi|tuan thu|dap ung|con hieu luc|het hieu luc|bi thay the|cap nhat theo|sai lech|"
+                      r"vuot|thap hon|cao hon)\b")
+_WEB = re.compile(r"\b(?:tren mang|tren internet|tren web|tim tren google|tra cuu (?:ngoai|tren mang)|nguon ben ngoai)\b")
+
+
+def needs_agent(text: str) -> bool:
+    """Câu cần vừa tra kho nội bộ vừa tra văn bản pháp luật bên ngoài: nhắc tới văn bản pháp luật (thông tư, nghị định,
+    luật, QCVN…) KÈM ý so sánh / đối chiếu / kiểm tra hiệu lực, hoặc nói rõ tra trên mạng. Câu hỏi thường về thông tư đã
+    có trong kho ("Thông tư 25 quy định gì?") vẫn đi luồng tra cứu một lượt – rẻ và đã đo."""
+    words = fold(text or "")
+    if _WEB.search(words):
+        return True
+    return bool(_EXTERNAL_LAW.search(words) and _COMPARE.search(words))

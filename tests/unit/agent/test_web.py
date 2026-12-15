@@ -1,0 +1,124 @@
+import json
+
+import httpx
+import pytest
+
+from src.agent.web import (QueryGuard, QueryRejected, SearxngClient, WebAuditLog, WebUnavailable, code_issuer,
+                           host_allowed, html_text)
+from src.config import DEFAULT_PUBLIC_ISSUERS
+
+GUARD = QueryGuard(DEFAULT_PUBLIC_ISSUERS.split(","), max_words=20)
+DOMAINS = ["vbpl.vn", "chinhphu.vn"]
+
+
+# ---------------------------------------------------------------- kiểm tra câu tìm kiếm trước khi gửi ra ngoài
+@pytest.mark.parametrize("code, issuer", [
+    ("25/2023/TT-BGTVT", "BGTVT"), ("15/2019/NĐ-CP", "CP"), ("06/2017/QH14", "QH"), ("08:2018/BGTVT", "BGTVT"),
+    ("1234/QĐ-TTg", "TTG"), ("916/CV-VT&QLPT", "VT&QLPT"), ("45/TTr-HMC", "HMC"),
+])
+def test_code_issuer_reads_last_segment(code, issuer):
+    assert code_issuer(code) == issuer
+
+
+@pytest.mark.parametrize("query", [
+    "Thông tư 25/2023/TT-BGTVT an toàn chạy tàu đường sắt đô thị",
+    "Nghị định 15/2019/NĐ-CP còn hiệu lực không",
+    "Luật Đường sắt 06/2017/QH14",
+    "QCVN 08:2018/BGTVT quy chuẩn đường sắt đô thị",
+    "quy định phòng cháy chữa cháy nhà ga đường sắt đô thị",
+])
+def test_guard_accepts_public_legal_queries(query):
+    assert GUARD.check(f"  {query}  ") == query
+
+
+@pytest.mark.parametrize("query, reason", [
+    ("công văn 916/CV-VT&QLPT về khảo sát AFC", "không phải văn bản của cơ quan nhà nước"),
+    ("tờ trình 45/TTr-HMC kinh phí", "không phải văn bản của cơ quan nhà nước"),
+    ("liên hệ nguyenvana@hanoimetro.vn", "email"),
+    ("gọi 0912345678 hỏi thông tư", "số điện thoại"),
+    ("e2311c730de842ef3c56314f98f4250e", "mã hoặc tên file"),
+    ("Biên bản thiết bị DC ở Duy Tân.pdf", "mã hoặc tên file"),
+    (" ".join(["từ"] * 21), "dài quá 20 từ"),
+    ("   ", "trống"),
+])
+def test_guard_rejects_internal_or_personal_content(query, reason):
+    with pytest.raises(QueryRejected, match=reason):
+        GUARD.check(query)
+
+
+def test_host_allowlist_includes_subdomains_and_blocks_others():
+    assert host_allowed("https://vbpl.vn/TW/Pages/vbpq-toanvan.aspx?ItemID=1", DOMAINS)
+    assert host_allowed("https://vanban.chinhphu.vn/?pageid=27160", DOMAINS)
+    assert not host_allowed("https://vbpl.vn.evil.com/x", DOMAINS)
+    assert not host_allowed("https://fakevbpl.vn/x", DOMAINS)
+    assert not host_allowed("ftp://vbpl.vn/x", DOMAINS)
+    assert host_allowed("https://any.example/x", []), "danh sách trống = mọi trang"
+
+
+def test_html_text_drops_scripts_and_keeps_blocks():
+    title, text = html_text("<html><head><title> Thông tư  25 </title><script>var x=1</script></head>"
+                            "<body><nav>menu</nav><h1>Điều 1</h1><p>Phạm vi&nbsp;điều chỉnh</p><p>Điều 2</p></body></html>")
+    assert title == "Thông tư 25"
+    assert text.splitlines() == ["Điều 1", "Phạm vi điều chỉnh", "Điều 2"]
+
+
+# ---------------------------------------------------------------- SearXNG giả lập qua HTTP
+def _client(handler) -> SearxngClient:
+    return SearxngClient("http://searx.local", DOMAINS, max_results=2, max_chars=50,
+                         client=httpx.Client(transport=httpx.MockTransport(handler)))
+
+
+def test_search_filters_results_to_allowed_sites_and_limits_count():
+    seen = {}
+
+    def handler(request: httpx.Request):
+        seen.update(request.url.params)
+        return httpx.Response(200, json={"results": [
+            {"url": "https://blog.example/tt25", "title": "Blog", "content": "x"},
+            {"url": "https://vbpl.vn/tt25", "title": "Thông tư 25", "content": "Quy định  an toàn"},
+            {"url": "https://vbpl.vn/tt25", "title": "trùng", "content": ""},
+            {"url": "https://chinhphu.vn/nd15", "title": "Nghị định 15", "content": ""},
+            {"url": "https://vbpl.vn/khac", "title": "thừa", "content": ""},
+        ]})
+
+    hits = _client(handler).search("Thông tư 25/2023/TT-BGTVT")
+    assert [h.url for h in hits] == ["https://vbpl.vn/tt25", "https://chinhphu.vn/nd15"]
+    assert hits[0].snippet == "Quy định an toàn"
+    assert seen["format"] == "json" and "site:vbpl.vn" in seen["q"] and seen["q"].startswith("Thông tư 25/2023/TT-BGTVT")
+
+
+def test_search_failure_raises_web_unavailable():
+    def handler(request):
+        raise httpx.ConnectError("down")
+    with pytest.raises(WebUnavailable):
+        _client(handler).search("Luật Đường sắt")
+
+
+def test_fetch_checks_every_redirect_and_truncates():
+    def handler(request: httpx.Request):
+        if request.url.path == "/a":
+            return httpx.Response(302, headers={"location": "https://chinhphu.vn/b"})
+        if request.url.path == "/b":
+            return httpx.Response(200, headers={"content-type": "text/html; charset=utf-8"},
+                                  text="<title>TT</title><p>" + "chữ " * 40 + "</p>")
+        if request.url.path == "/ra-ngoai":
+            return httpx.Response(302, headers={"location": "https://evil.example/thu"})
+        return httpx.Response(200, headers={"content-type": "application/pdf"}, content=b"%PDF")
+
+    c = _client(handler)
+    page = c.fetch("https://vbpl.vn/a")
+    assert page.url == "https://chinhphu.vn/b" and page.title == "TT" and page.truncated and len(page.text) == 50
+    with pytest.raises(QueryRejected):
+        c.fetch("https://vbpl.vn/ra-ngoai")
+    with pytest.raises(QueryRejected):
+        c.fetch("https://evil.example/x")
+    with pytest.raises(WebUnavailable, match="application/pdf"):
+        c.fetch("https://vbpl.vn/file.pdf")
+
+
+def test_audit_log_records_outbound_query_without_question(tmp_path):
+    log = WebAuditLog(tmp_path / "web.jsonl", clock=lambda: 0)
+    log.write("a@vidu.vn", "tim", "Thông tư 25/2023/TT-BGTVT", "ok", 3)
+    row = json.loads((tmp_path / "web.jsonl").read_text(encoding="utf-8"))
+    assert row["nguoi"] == "a@vidu.vn" and row["noi_dung"] == "Thông tư 25/2023/TT-BGTVT" and row["so_ket_qua"] == 3
+    WebAuditLog(None).write("a", "tim", "x", "ok")      # tắt sổ: không lỗi

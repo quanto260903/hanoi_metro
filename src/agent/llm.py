@@ -10,7 +10,8 @@ Cả hai đều có `stream()` để dịch vụ hỏi đáp trả chữ dần c
 import json
 import logging
 import os
-from typing import Iterator, Optional, Protocol, Tuple
+from dataclasses import dataclass, field
+from typing import Any, Dict, Iterator, List, Optional, Protocol, Sequence, Tuple
 from urllib.parse import urlparse
 
 import httpx
@@ -34,6 +35,43 @@ class ChatModel(Protocol):
     def complete(self, system: str, user: str, max_tokens: Optional[int] = None, temperature: Optional[float] = None) -> str: ...
 
     def stream(self, system: str, user: str, max_tokens: Optional[int] = None, temperature: Optional[float] = None) -> Iterator[str]: ...
+
+
+@dataclass
+class ToolCall:
+    id: str
+    name: str
+    arguments: Dict[str, Any]      # tham số LLM gửi; JSON hỏng → {} (công cụ tự báo thiếu tham số)
+
+
+@dataclass
+class ToolTurn:
+    """Một lượt trả lời của LLM khi được phép gọi công cụ: hoặc lời đáp cuối (content), hoặc các lệnh gọi công cụ."""
+    content: str = ""
+    calls: List[ToolCall] = field(default_factory=list)
+
+
+class ToolChatModel(Protocol):
+    """LLM gọi được công cụ (vòng lặp agent, src/agent/loop.py). messages theo định dạng OpenAI chat completions."""
+    external: bool
+
+    def chat(self, messages: List[dict], tools: Sequence[dict], max_tokens: Optional[int] = None,
+             temperature: Optional[float] = None) -> ToolTurn: ...
+
+
+def parse_tool_calls(raw: Sequence[Any]) -> List[ToolCall]:
+    calls = []
+    for c in raw or []:
+        fn = getattr(c, "function", None)
+        if fn is None:
+            continue
+        try:
+            args = json.loads(fn.arguments or "{}")
+        except (TypeError, ValueError):
+            args = {}
+        calls.append(ToolCall(str(getattr(c, "id", "") or f"call_{len(calls)}"), str(fn.name or ""),
+                              args if isinstance(args, dict) else {}))
+    return calls
 
 
 def token_limit_kwargs(base_url: str, limit: int) -> dict:
@@ -105,14 +143,27 @@ class OpenAIChatModel:
         self.last_usage: Optional[Tuple[int, int]] = None      # (token vào, token ra kể cả suy luận) của lần gọi gần nhất
 
     def _create(self, system: str, user: str, max_tokens: Optional[int], temperature: Optional[float], stream: bool):
+        return self._send([{"role": "system", "content": system}, {"role": "user", "content": user}],
+                          max_tokens, temperature, stream=stream)
+
+    def chat(self, messages: List[dict], tools: Sequence[dict], max_tokens: Optional[int] = None,
+             temperature: Optional[float] = None) -> ToolTurn:
+        resp = self._send(messages, max_tokens, temperature, stream=False, **({"tools": list(tools)} if tools else {}))
+        usage = getattr(resp, "usage", None)
+        self.last_usage = (int(usage.prompt_tokens or 0), int(usage.completion_tokens or 0)) if usage else None
+        msg = resp.choices[0].message
+        return ToolTurn((msg.content or "").strip(), parse_tool_calls(getattr(msg, "tool_calls", None) or []))
+
+    def _send(self, messages: List[dict], max_tokens: Optional[int], temperature: Optional[float], stream: bool, **extra):
         try:
             return self.client.chat.completions.create(
                 model=self.model,
-                messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
+                messages=messages,
                 **({} if self.reasoning else {"temperature": self.temperature if temperature is None else temperature}),
                 stream=stream,
                 **token_limit_kwargs(settings.llm.base_url, max_tokens or self.max_tokens),
                 **self.extra,
+                **extra,
             )
         except Exception as e:
             if getattr(e, "status_code", None) == 429:

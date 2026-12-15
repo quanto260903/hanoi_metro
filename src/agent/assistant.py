@@ -21,6 +21,7 @@ from src.agent.llm import ChatModel
 from src.agent.planner import QueryPlan, QueryPlanner
 from src.agent.revise import ADDED_TITLE, ParsedDraft
 from src.agent.templates import find_templates, mask_numbers, skeleton
+from src.agent.tools import WebTools
 from src.config import AgentConfig
 from src.indexing.enrich import document_warnings
 from src.indexing.models import Chunk, DocRecord
@@ -206,8 +207,11 @@ def format_listing(docs: List[DocRecord], total: int) -> str:
 class DocumentAssistant:
     def __init__(self, engine: SearchEngine, store: DocumentStore, llm: ChatModel, config: AgentConfig,
                  outbound_guard: Optional[Callable[[Sequence[str]], None]] = None, linker: Optional[Linker] = None,
-                 scope: Optional[ScopeRouter] = None, planner: Optional[QueryPlanner] = None):
+                 scope: Optional[ScopeRouter] = None, planner: Optional[QueryPlanner] = None,
+                 web: Optional["WebTools"] = None):
         self.engine = engine
+        # công cụ tìm web cho vòng lặp agent (WEB_SEARCH_URL, src/agent/web.py); None = agent chỉ dùng kho nội bộ
+        self.web = web
         # LLM phân tích câu hỏi trước khi tìm (QUERY_PLANNER): tách câu gộp nhiều ý, viết lại câu nối tiếp; None = như cũ
         self.planner = planner
         # nhận ra câu hỏi ngoài phạm vi kho (thời tiết, kiến thức chung…) → từ chối lịch sự, không tìm, không gọi LLM
@@ -438,6 +442,8 @@ class DocumentAssistant:
     # ------------------------------------------------------------------ chạy kế hoạch sinh nội dung
     def run(self, plan: "Plan") -> Answer:
         """Sinh trọn câu trả lời (CLI, MCP)."""
+        if plan.runner is not None:
+            return Answer("".join(plan.runner()), notes=list(plan.notes))
         if not plan.system:
             return Answer(plan.direct, plan.sources, plan.notes, plan.document)
         self._check_outbound(plan.doc_ids)
@@ -446,6 +452,11 @@ class DocumentAssistant:
 
     def run_stream(self, plan: "Plan") -> Iterator[str]:
         """Trả từng mảnh chữ (dịch vụ hỏi đáp 1 lượt cho LibreChat); cảnh báo kiểm tra số liệu ở cuối."""
+        if plan.runner is not None:
+            yield from plan.runner()
+            if plan.notes:
+                yield "\n\n" + "\n".join(f"> {n}" for n in plan.notes)
+            return
         if not plan.system:
             yield plan.direct
             return
@@ -558,6 +569,26 @@ class DocumentAssistant:
             system=prompts.ANSWER_SYSTEM.format(org=self.cfg.organization, out_of_scope=prompts.OUT_OF_SCOPE_REPLY), user=user, context=context,
             sources=sources, notes=notes, tail=lambda body, cited: "\n\n" + sources_block(cited, linker=self.linker) if cited else "",
         )
+
+    # ------------------------------------------------------------------ vòng lặp agent (src/agent/loop.py)
+    @property
+    def agent_ready(self) -> bool:
+        """AGENT_MODE=on và LLM gọi được công cụ (API tương thích OpenAI; Ollama gốc chưa hỗ trợ)."""
+        return self.cfg.agent_mode and callable(getattr(self.llm, "chat", None))
+
+    def plan_agent(self, question: str, filters: Optional[Filters] = None, history: str = "", user: str = "") -> "Plan":
+        """Câu cần nhiều bước (kho nội bộ + văn bản pháp luật trên web): LLM tự chọn công cụ. Plan chỉ chuẩn bị, chưa gọi
+        LLM – vòng lặp chạy khi gateway đọc `plan.runner()`. Văn bản đã dùng được ghi dần vào `plan.extra_doc_ids`."""
+        from src.agent.loop import AgentRun
+        from src.agent.tools import Toolbox
+        used: List[str] = []
+        guard = self.outbound_guard if getattr(self.llm, "external", False) else None
+        box = Toolbox(self, filters, web=self.web, user=user, outbound=guard, doc_ids=used,
+                      result_tokens=max(500, self.cfg.context_budget_tokens // 2))
+        run = AgentRun(self.llm, box, question, self.cfg.organization, history=history, max_steps=self.cfg.agent_max_steps,
+                       temperature=self.cfg.temperature, outbound=guard, linker=self.linker,
+                       finish_notes=lambda ids: document_warnings(self.store, ids, self.cfg.low_read_ratio))
+        return Plan(runner=run.stream, extra_doc_ids=used)
 
     def ask(self, question: str, filters: Optional[Filters] = None) -> Answer:
         return self.run(self.plan_ask(question, filters))
@@ -797,6 +828,8 @@ class Plan:
     extra_doc_ids: List[str] = field(default_factory=list)
     fixed_sources: List[Source] = field(default_factory=list)
     draft: Optional["DraftForm"] = None                # bản soạn thảo: thông tin thể thức để xuất .docx
+    # vòng lặp agent: tự sinh toàn bộ nội dung (gọi LLM nhiều lượt); extra_doc_ids được điền dần trong lúc chạy
+    runner: Optional[Callable[[], Iterator[str]]] = None
 
     @property
     def doc_ids(self) -> List[str]:

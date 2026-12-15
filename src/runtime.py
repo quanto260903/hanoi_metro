@@ -7,6 +7,7 @@ Ghép các thành phần theo cấu hình .env: kho văn bản + nhánh từ kh�
 import logging
 from dataclasses import dataclass
 from functools import cached_property
+from pathlib import Path
 from typing import Optional
 
 from src.config import AppSettings, settings as default_settings
@@ -125,7 +126,26 @@ class Runtime:
         from src.agent.assistant import DocumentAssistant
         from src.agent.llm import create_chat_model
         return DocumentAssistant(self.engine, self.store, create_chat_model(), self.settings.agent,
-                                 outbound_guard=self.blocklist.assert_allowed, scope=self.scope, planner=self.planner)
+                                 outbound_guard=self.blocklist.assert_allowed, scope=self.scope, planner=self.planner,
+                                 web=self.web)
+
+    @cached_property
+    def web(self):
+        """Công cụ tìm web của vòng lặp agent (SearXNG tự cài, src/agent/web.py); None khi tắt agent hoặc chưa đặt WEB_SEARCH_URL."""
+        a = self.settings.agent
+        if not a.agent_mode or not a.web_search_url:
+            return None
+        from src.agent.tools import WebTools
+        from src.agent.web import QueryGuard, SearxngClient, WebAuditLog
+        log = Path(a.web_audit_log) if a.web_audit_log else None
+        if log is not None and not log.is_absolute():
+            log = self.settings.project_root / log
+        return WebTools(
+            client=SearxngClient(a.web_search_url, a.web_allowed_domains.split(","), max_results=a.web_max_results,
+                                 timeout=a.web_timeout_seconds, max_chars=a.web_fetch_max_chars),
+            guard=QueryGuard(a.web_public_issuers.split(","), max_words=a.web_query_max_words),
+            audit=WebAuditLog(log),
+        )
 
     @cached_property
     def planner(self):

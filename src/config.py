@@ -273,6 +273,14 @@ CLARIFY_IGNORE_DEFAULT = ",".join([
 ])
 
 
+# vòng lặp agent tra web (src/agent/web.py): nơi ban hành văn bản công khai và trang được phép đọc
+DEFAULT_PUBLIC_ISSUERS = (
+    "CP,TTG,CTN,QH,UBTVQH,VPCP,UBND,HĐND,HDND,NHNN,KTNN,TANDTC,VKSNDTC,"
+    "BGTVT,BXD,BTC,BKHĐT,BKHDT,BCA,BQP,BLĐTBXH,BLDTBXH,BTNMT,BCT,BNV,BTP,BYT,BTTTT,BKHCN,BNNPTNT,BGDĐT,BGDDT,BVHTTDL"
+)
+DEFAULT_ALLOWED_DOMAINS = "vbpl.vn,chinhphu.vn,vanban.chinhphu.vn,thuvienphapluat.vn,moc.gov.vn,mt.gov.vn,hanoi.gov.vn"
+
+
 class AgentConfig(BaseModel):
     """Cấu hình trợ lý (hỏi đáp, tóm tắt, lập báo cáo) và MCP server cho LibreChat."""
     mcp_host: str = Field(default_factory=lambda: os.getenv("MCP_HOST", "127.0.0.1"))
@@ -403,6 +411,42 @@ class AgentConfig(BaseModel):
     query_planner_model: str = Field(
         default_factory=lambda: os.getenv("QUERY_PLANNER_MODEL", ""),
         description="Model riêng cho bước phân tích (cùng nhà cung cấp với LLM_MODEL_NAME); trống = dùng LLM_MODEL_NAME"
+    )
+    agent_mode: bool = Field(
+        default_factory=lambda: os.getenv("AGENT_MODE", "off").strip().lower() in ("1", "on", "true", "bat"),
+        description="Model hỏi đáp: câu so sánh / đối chiếu với văn bản pháp luật bên ngoài (intent.needs_agent) đi vòng lặp "
+                    "agent – LLM tự gọi công cụ tìm kho nội bộ và tìm web (src/agent/loop.py), nhiều lượt gọi LLM mỗi câu. "
+                    "off = mọi câu đi luồng tra cứu một lượt như trước. Cần LLM API tương thích OpenAI (Ollama gốc chưa hỗ trợ)"
+    )
+    agent_max_steps: int = Field(
+        default_factory=lambda: int(os.getenv("AGENT_MAX_STEPS", "6")),
+        description="Số lượt LLM được gọi công cụ tối đa trong một câu; hết lượt thì trả lời bằng thông tin đã có"
+    )
+    web_search_url: str = Field(
+        default_factory=lambda: os.getenv("WEB_SEARCH_URL", ""),
+        description="Địa chỉ SearXNG tự cài (vd http://127.0.0.1:8888), cần bật định dạng json trong settings.yml của "
+                    "SearXNG; trống = agent không tra web, chỉ dùng kho nội bộ"
+    )
+    web_allowed_domains: str = Field(
+        default_factory=lambda: os.getenv("WEB_ALLOWED_DOMAINS", DEFAULT_ALLOWED_DOMAINS),
+        description="Các trang (cách nhau bởi dấu phẩy, gồm cả tên miền con) agent được lấy kết quả và đọc nội dung"
+    )
+    web_public_issuers: str = Field(
+        default_factory=lambda: os.getenv("WEB_PUBLIC_ISSUERS", DEFAULT_PUBLIC_ISSUERS),
+        description="Nơi ban hành được coi là văn bản công khai (phần cuối số hiệu: CP, TTg, QH, BGTVT…); câu tìm web có "
+                    "số hiệu của nơi khác (văn bản nội bộ) bị từ chối"
+    )
+    web_max_results: int = Field(default_factory=lambda: int(os.getenv("WEB_MAX_RESULTS", "5")),
+                                 description="Số kết quả web tối đa mỗi lần tìm")
+    web_query_max_words: int = Field(default_factory=lambda: int(os.getenv("WEB_QUERY_MAX_WORDS", "20")),
+                                     description="Câu tìm kiếm web dài hơn số từ này bị từ chối (chặn đưa nội dung ra ngoài)")
+    web_timeout_seconds: float = Field(default_factory=lambda: float(os.getenv("WEB_TIMEOUT_SECONDS", "10")))
+    web_fetch_max_chars: int = Field(default_factory=lambda: int(os.getenv("WEB_FETCH_MAX_CHARS", "8000")),
+                                     description="Số ký tự tối đa lấy từ một trang web đưa cho LLM")
+    web_audit_log: str = Field(
+        default_factory=lambda: os.getenv("WEB_AUDIT_LOG", "data/web_search_log.jsonl"),
+        description="Sổ tra cứu web: ai, lúc nào, câu tìm kiếm / địa chỉ gửi ra ngoài, trạng thái (không ghi câu hỏi gốc); "
+                    "trống = không ghi"
     )
     organization: str = Field(default_factory=lambda: os.getenv("AGENT_ORGANIZATION", "CÔNG TY TNHH MTV ĐƯỜNG SẮT HÀ NỘI"))
     temperature: float = Field(

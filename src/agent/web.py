@@ -1,0 +1,233 @@
+"""
+Hanoi Metro AI Agent - Tìm kiếm web cho vòng lặp agent (src/agent/loop.py).
+
+Máy tìm kiếm: SearXNG tự cài trên máy chủ (WEB_SEARCH_URL, API JSON `/search?format=json`). Câu tìm kiếm và địa chỉ trang
+là thứ DUY NHẤT rời mạng nội bộ ở bước này, nên đi qua ba lớp chặn:
+
+1. `QueryGuard`: câu tìm kiếm ngắn (WEB_QUERY_MAX_WORDS), không chứa email, số điện thoại, doc_id, tên file, và mọi số hiệu
+   trong câu phải do cơ quan nhà nước ban hành (WEB_PUBLIC_ISSUERS: -CP, -TTg, QH, -BGTVT, -BXD…). Số hiệu văn bản nội bộ
+   ("916/CV-VT&QLPT", "45/TTr-HMC") bị từ chối: chỉ văn bản pháp luật công khai mới được tra ngoài.
+2. Danh sách trang cho phép (WEB_ALLOWED_DOMAINS): kết quả tìm và trang được đọc phải thuộc các trang này, kể cả sau
+   chuyển hướng. Để trống = mọi trang (không khuyến nghị cho văn bản pháp luật).
+3. `WebAuditLog`: ghi ai tra gì, lúc nào (câu tìm kiếm / địa chỉ, số kết quả, trạng thái) – đây là sổ kiểm soát dữ liệu
+   ra ngoài. Câu hỏi gốc của người dùng KHÔNG được ghi.
+
+Lỗi mạng / SearXNG tắt → `WebUnavailable`; công cụ trả lời bằng chữ để agent nói rõ "không tra được web", không làm hỏng
+cả câu trả lời.
+"""
+
+import json
+import logging
+import re
+import threading
+import time
+from dataclasses import dataclass
+from html.parser import HTMLParser
+from pathlib import Path
+from typing import Callable, List, Optional, Protocol, Sequence
+from urllib.parse import urljoin, urlparse
+
+import httpx
+
+logger = logging.getLogger("hanoi_metro.web")
+
+class WebUnavailable(RuntimeError):
+    """Không tra được web (SearXNG tắt, quá thời gian, trang lỗi)."""
+
+
+class QueryRejected(ValueError):
+    """Câu tìm kiếm / địa chỉ không được phép gửi ra ngoài; thông điệp nói rõ lý do để agent sửa câu."""
+
+
+@dataclass
+class WebHit:
+    title: str
+    url: str
+    snippet: str
+
+
+@dataclass
+class WebPage:
+    url: str
+    title: str
+    text: str
+    truncated: bool = False
+
+
+class WebSearch(Protocol):
+    def search(self, query: str) -> List[WebHit]: ...
+
+    def fetch(self, url: str) -> WebPage: ...
+
+
+# ---------------------------------------------------------------- kiểm tra trước khi gửi ra ngoài
+_RX_CODE = re.compile(r"[\w&.:]*\d[\w&.:]*/[\w&./:-]+")
+_RX_EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
+_RX_PHONE = re.compile(r"(?<!\d)(?:\+?84|0)\d{8,10}(?!\d)")
+_RX_DOC_ID = re.compile(r"\b[0-9a-fA-F]{32}\b")
+_RX_FILE = re.compile(r"(?i)\.(?:pdf|docx?|xlsx?|md)\b")
+
+
+def code_issuer(code: str) -> str:
+    """'25/2023/TT-BGTVT' → 'BGTVT'; '06/2017/QH14' → 'QH'; '08:2018/BGTVT' → 'BGTVT'; '916/CV-VT&QLPT' → 'VT&QLPT'."""
+    last = code.rstrip("/-.").rsplit("/", 1)[-1]
+    issuer = last.rsplit("-", 1)[-1].upper()
+    return re.sub(r"\d+$", "", issuer)
+
+
+class QueryGuard:
+    def __init__(self, public_issuers: Sequence[str], max_words: int = 20):
+        self.public = {i.strip().upper() for i in public_issuers if i.strip()}
+        self.max_words = max_words
+
+    def check(self, query: str) -> str:
+        """Trả câu tìm kiếm đã chuẩn hóa; vi phạm → QueryRejected (lý do bằng lời để agent viết lại câu)."""
+        q = " ".join((query or "").split())
+        if not q:
+            raise QueryRejected("Câu tìm kiếm trống.")
+        if len(q.split()) > self.max_words:
+            raise QueryRejected(f"Câu tìm kiếm dài quá {self.max_words} từ; chỉ ghi tên / số hiệu văn bản pháp luật cần tra.")
+        if _RX_EMAIL.search(q) or _RX_PHONE.search(q):
+            raise QueryRejected("Câu tìm kiếm có email hoặc số điện thoại; không được gửi thông tin cá nhân ra ngoài.")
+        if _RX_DOC_ID.search(q) or _RX_FILE.search(q):
+            raise QueryRejected("Câu tìm kiếm có mã hoặc tên file nội bộ; không được gửi ra ngoài.")
+        for code in _RX_CODE.findall(q):
+            issuer = code_issuer(code)
+            if issuer not in self.public:
+                raise QueryRejected(f"Số hiệu '{code}' không phải văn bản của cơ quan nhà nước (nơi ban hành '{issuer}'); "
+                                    "số hiệu văn bản nội bộ không được tra trên web.")
+        return q
+
+
+def host_allowed(url: str, domains: Sequence[str]) -> bool:
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https"):
+        return False
+    host = (parsed.hostname or "").lower()
+    if not domains:
+        return bool(host)
+    return any(host == d or host.endswith("." + d) for d in domains)
+
+
+# ---------------------------------------------------------------- HTML → chữ
+class _TextParser(HTMLParser):
+    SKIP = {"script", "style", "noscript", "nav", "footer", "header", "form", "svg", "iframe"}
+    BLOCK = {"p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "table", "section", "article"}
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts: List[str] = []
+        self.title = ""
+        self._skip = 0
+        self._in_title = False
+
+    def handle_starttag(self, tag, attrs):
+        if tag in self.SKIP:
+            self._skip += 1
+        elif tag == "title":
+            self._in_title = True
+        elif tag in self.BLOCK:
+            self.parts.append("\n")
+
+    def handle_endtag(self, tag):
+        if tag in self.SKIP and self._skip:
+            self._skip -= 1
+        elif tag == "title":
+            self._in_title = False
+        elif tag in self.BLOCK:
+            self.parts.append("\n")
+
+    def handle_data(self, data):
+        if self._in_title:
+            self.title += data
+        elif not self._skip:
+            self.parts.append(data)
+
+
+def html_text(html: str) -> tuple:
+    p = _TextParser()
+    p.feed(html)
+    lines = (" ".join(line.split()) for line in "".join(p.parts).splitlines())
+    return " ".join(p.title.split()), "\n".join(line for line in lines if line)
+
+
+# ---------------------------------------------------------------- SearXNG
+class SearxngClient:
+    def __init__(self, base_url: str, allowed_domains: Sequence[str], max_results: int = 5, timeout: float = 10.0,
+                 max_chars: int = 8000, max_bytes: int = 3_000_000, client: Optional[httpx.Client] = None):
+        self.base_url = base_url.rstrip("/")
+        self.domains = [d.strip().lower() for d in allowed_domains if d.strip()]
+        self.max_results = max_results
+        self.max_chars = max_chars
+        self.max_bytes = max_bytes
+        self.http = client or httpx.Client(timeout=timeout, headers={"User-Agent": "hanoi-metro-agent"})
+
+    def search(self, query: str) -> List[WebHit]:
+        # SearXNG lọc theo trang bằng cú pháp site: của từng máy tìm; vẫn lọc lại kết quả vì không phải máy nào cũng hiểu
+        sites = " OR ".join(f"site:{d}" for d in self.domains[:6])
+        q = f"{query} ({sites})" if sites else query
+        try:
+            r = self.http.get(f"{self.base_url}/search", params={"q": q, "format": "json", "language": "vi"})
+            r.raise_for_status()
+            data = r.json()
+        except (httpx.HTTPError, ValueError) as e:
+            raise WebUnavailable(f"SearXNG lỗi: {type(e).__name__}") from e
+        hits: List[WebHit] = []
+        seen = set()
+        for item in data.get("results") or []:
+            url = str(item.get("url") or "")
+            if not url or url in seen or not host_allowed(url, self.domains):
+                continue
+            seen.add(url)
+            hits.append(WebHit(" ".join(str(item.get("title") or "").split()), url,
+                               " ".join(str(item.get("content") or "").split())[:400]))
+            if len(hits) >= self.max_results:
+                break
+        return hits
+
+    def fetch(self, url: str) -> WebPage:
+        if not host_allowed(url, self.domains):
+            raise QueryRejected("Địa chỉ này không thuộc danh sách trang được phép đọc.")
+        current = url
+        try:
+            for _ in range(4):                       # tự theo chuyển hướng để kiểm tra từng bước còn trong danh sách cho phép
+                r = self.http.get(current, follow_redirects=False)
+                if r.is_redirect:
+                    current = urljoin(current, r.headers.get("location", ""))
+                    if not host_allowed(current, self.domains):
+                        raise QueryRejected("Trang chuyển hướng sang địa chỉ ngoài danh sách được phép.")
+                    continue
+                r.raise_for_status()
+                break
+            else:
+                raise WebUnavailable("Trang chuyển hướng quá nhiều lần.")
+        except httpx.HTTPError as e:
+            raise WebUnavailable(f"Không đọc được trang: {type(e).__name__}") from e
+        kind = r.headers.get("content-type", "").lower()
+        if "html" not in kind and "text/plain" not in kind:
+            raise WebUnavailable(f"Chưa hỗ trợ đọc loại nội dung '{kind.split(';')[0] or 'không rõ'}' (chỉ đọc trang HTML).")
+        raw = r.text[: self.max_bytes]
+        title, text = html_text(raw) if "html" in kind else ("", raw)
+        cut = len(text) > self.max_chars
+        return WebPage(current, title, text[: self.max_chars], cut)
+
+
+# ---------------------------------------------------------------- sổ kiểm soát dữ liệu ra ngoài
+class WebAuditLog:
+    def __init__(self, path: Optional[Path], clock: Callable[[], float] = time.time):
+        self.path = path
+        self.clock = clock
+        self._lock = threading.Lock()
+
+    def write(self, user: str, kind: str, target: str, status: str, results: int = 0) -> None:
+        if self.path is None:
+            return
+        row = {"thoi_gian": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(self.clock())), "nguoi": user or "-",
+               "loai": kind, "noi_dung": target, "trang_thai": status, "so_ket_qua": results}
+        try:
+            with self._lock:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                with self.path.open("a", encoding="utf-8") as f:
+                    f.write(json.dumps(row, ensure_ascii=False) + "\n")
+        except OSError as e:
+            logger.error(f"Không ghi được sổ tra cứu web {self.path}: {e}")
