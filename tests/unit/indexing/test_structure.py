@@ -106,3 +106,10 @@ def test_document_number_and_date_from_filename():
     assert admin_from_filename("Tờ trình số 363-TTr-SXD 08.8.2026 về dự toán.pdf") == ("363/TTR-SXD", "2026-08-08")
     assert admin_from_filename("2034-CV-ĐSHN ngày 30.7.2026 - bản ký.pdf") == ("2034/CV-ĐSHN", "2026-07-30")
     assert admin_from_filename("916.250926CV-VT&QLPT. Kế hoạch khảo sát.pdf")[0] != "50926/CV-VT&QLPT"
+
+
+def test_broken_span_from_vlm_does_not_crash_table_parsing():
+    html = ('<table><tr><th>Mục</th><th colspan="1\n\nNODE IDENTIFICATION\nTOOLS">Giá trị</th></tr>'
+            '<tr><td rowspan="abc">Bơm</td><td rowspan="99999">2</td></tr></table>')
+    head, rows = table_rows(html)
+    assert head == ["Mục", "Giá trị"] and rows[0] == ["Bơm", "2"]

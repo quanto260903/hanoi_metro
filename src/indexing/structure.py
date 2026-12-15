@@ -423,7 +423,7 @@ class _HTMLTable(HTMLParser):
             self._row = []
         elif tag in ("td", "th") and self._row is not None:
             self._cell = []
-            self._span = (int(a.get("rowspan") or 1), int(a.get("colspan") or 1))
+            self._span = (_span(a.get("rowspan")), _span(a.get("colspan")))
         elif tag == "br" and self._cell is not None:
             self._cell.append(" ")
 
@@ -457,6 +457,15 @@ class _HTMLTable(HTMLParser):
                     row[col + dc] = text
             col += colspan
         self._next_row += 1
+
+
+_MAX_SPAN = 100
+
+
+def _span(value: Optional[str]) -> int:
+    """rowspan/colspan do VLM sinh có thể hỏng (vd. 'colspan="1\\n\\nNODE…'): lấy số đầu chuỗi, giới hạn 1–100."""
+    m = re.match(r"\s*(\d+)", value or "")
+    return min(max(int(m.group(1)), 1), _MAX_SPAN) if m else 1
 
 
 def table_rows(text: str) -> Tuple[List[str], List[List[str]]]:

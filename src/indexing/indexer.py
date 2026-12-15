@@ -16,6 +16,7 @@ from src.indexing.document import load_markdown
 from src.indexing.models import CHUNKER_VERSION
 from src.indexing.structured import StructuredChunker
 from src.store.base import DocumentStore, SearchBranch
+from src.store.vector import ENRICH_PAYLOAD_KEYS
 
 logger = logging.getLogger("hanoi_metro.indexer")
 
@@ -114,13 +115,22 @@ class DocumentIndexer:
             report.unchanged.append(src.source_file)
             return
 
-        doc, parents, chunks = self.chunker.chunk_document(src)
+        try:
+            doc, parents, chunks = self.chunker.chunk_document(src)
+        except Exception as e:
+            # Chưa đụng tới chỉ mục: bản đã nạp trước (nếu có) giữ nguyên, các file sau vẫn được nạp
+            report.failed[src.source_file] = f"lỗi cắt đoạn: {e}"
+            logger.error(f"Lỗi cắt đoạn '{src.source_file}', giữ nguyên bản cũ trong chỉ mục: {e}")
+            return
         doc.chunker_version = version
         try:
             if self.vector is not None:
                 self.vector.delete(doc.doc_id)
                 labels = self.store.access_labels([doc.doc_id]).get(doc.doc_id, []) if hasattr(self.store, "access_labels") else []
                 self.vector.index(doc, chunks, phong=labels)   # nạp lại không làm mất nhãn phòng đã duyệt
+                extra = self._enrich_payload(doc.doc_id)
+                if extra:                                      # ... và trường lọc bổ sung (enrich) đã tính
+                    self.vector.set_doc_payload(doc.doc_id, extra)
             self.store.upsert_document(doc, parents, chunks)
         except Exception as e:
             try:
@@ -132,6 +142,12 @@ class DocumentIndexer:
             return
         report.indexed.append(src.source_file)
         report.chunks += len(chunks)
+
+    def _enrich_payload(self, doc_id: str) -> Dict[str, str]:
+        if not (hasattr(self.store, "doc_fields") and hasattr(self.vector, "set_doc_payload")):
+            return {}
+        fields = self.store.doc_fields([doc_id], ENRICH_PAYLOAD_KEYS).get(doc_id, {})
+        return {k: f.gia_tri for k, f in fields.items() if f.gia_tri}
 
     def index_paths(self, paths: Sequence[Path], force: bool = False) -> IndexReport:
         report = IndexReport()

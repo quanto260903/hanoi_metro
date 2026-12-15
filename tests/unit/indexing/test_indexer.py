@@ -16,6 +16,7 @@ class RecordingVector:
     def __init__(self, fail=False):
         self.fail = fail
         self.indexed = {}
+        self.payload = {}
 
     def index(self, doc, chunks, phong=()):
         if self.fail:
@@ -24,6 +25,10 @@ class RecordingVector:
 
     def delete(self, doc_id):
         self.indexed.pop(doc_id, None)
+        self.payload.pop(doc_id, None)
+
+    def set_doc_payload(self, doc_id, payload):
+        self.payload.setdefault(doc_id, {}).update(payload)
 
 
 def _write_lists(tmp_path, restricted=(), manual=(), allow=()):
@@ -82,3 +87,33 @@ def test_vector_failure_leaves_both_branches_without_the_document(store):
     report = indexer.index_paths([BB_DUY_TAN])
     assert "Biên bản thiết bị DC ở Duy Tân.pdf" in report.failed
     assert store.get_document(BB_ID) is None
+
+
+class BrokenChunker(StructuredChunker):
+    def chunk_document(self, src):
+        raise ValueError("bảng hỏng")
+
+
+def test_chunking_error_keeps_old_version_and_continues_with_next_files(tmp_path, store):
+    md = tmp_path / "bb.md"
+    shutil.copy(BB_DUY_TAN, md)
+    vector = RecordingVector()
+    DocumentIndexer(StructuredChunker(), store, vector, Blocklist(set())).index_paths([md])
+    old_chunks = list(vector.indexed[BB_ID])
+    md.write_text(md.read_text(encoding="utf-8") + "\n\nTrang mới đọc bù.", encoding="utf-8")
+    report = DocumentIndexer(BrokenChunker(), store, vector, Blocklist(set())).index_paths([md, CV_916])
+    assert "Biên bản thiết bị DC ở Duy Tân.pdf" in report.failed and len(report.failed) == 2   # không dừng ở file đầu
+    assert store.get_document(BB_ID) is not None and vector.indexed[BB_ID] == old_chunks       # bản cũ còn nguyên
+
+
+def test_reindex_keeps_enrich_payload_in_vector_branch(tmp_path, store):
+    from src.store.base import DocField
+    md = tmp_path / "bb.md"
+    shutil.copy(BB_DUY_TAN, md)
+    vector = RecordingVector()
+    indexer = DocumentIndexer(StructuredChunker(), store, vector, Blocklist(set()))
+    indexer.index_paths([md])
+    store.set_doc_fields(BB_ID, [DocField("huong_vb", "den"), DocField("trang_thai_hieu_luc", "con_hieu_luc")])
+    md.write_text(md.read_text(encoding="utf-8") + "\n\nTrang mới đọc bù.", encoding="utf-8")
+    assert len(indexer.index_paths([md]).indexed) == 1
+    assert vector.payload[BB_ID] == {"huong_vb": "den", "trang_thai_hieu_luc": "con_hieu_luc"}
