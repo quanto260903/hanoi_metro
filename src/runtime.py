@@ -140,11 +140,17 @@ class Runtime:
         log = Path(a.web_audit_log) if a.web_audit_log else None
         if log is not None and not log.is_absolute():
             log = self.settings.project_root / log
+        ocr = None
+        if a.web_pdf_ocr in ("vlm", "rapidocr"):
+            from src.files.scan import ScanReader, vlm_factory
+            ocr = ScanReader(a.web_pdf_ocr, max_pages=a.web_pdf_ocr_max_pages, vlm_factory=vlm_factory)
         return WebTools(
             client=SearxngClient(a.web_search_url, a.web_allowed_domains.split(","), max_results=a.web_max_results,
-                                 timeout=a.web_timeout_seconds, max_chars=a.web_fetch_max_chars),
+                                 timeout=a.web_timeout_seconds),
             guard=QueryGuard(a.web_public_issuers.split(","), max_words=a.web_query_max_words),
             audit=WebAuditLog(log),
+            max_chars=a.web_fetch_max_chars,
+            ocr=ocr,
         )
 
     @cached_property

@@ -225,3 +225,151 @@ def test_history_reaches_agent_and_run_returns_answer(indexed_store):
     ans = a.run(a.plan_agent(QUESTION, history="user: câu trước"))
     assert ans.text == "Không cần tra thêm."
     assert llm.turns[0]["messages"][1]["content"].startswith("LỊCH SỬ HỘI THOẠI GẦN ĐÂY")
+
+
+# ---------------------------------------------------------------- ngày, đánh số nguồn web, chi phí
+def test_dates_match_by_value_not_by_separator():
+    from src.agent.assistant import unsupported_facts
+    context = "Ngày có hiệu lực 01-07-2018. Ký ngày 05 tháng 3 năm 2020."
+    body = "Hiệu lực từ 01/07/2018, ký 5/3/2020, hết hạn 09/09/2099."
+    assert unsupported_facts(body, context) == ["09/09/2099"]
+
+
+def test_web_citations_are_renumbered_in_order_of_use(indexed_store, tmp_path):
+    first = [WebHit(f"Kết quả {i}", f"https://vbpl.vn/a{i}", "") for i in range(1, 6)]
+    second = [WebHit("Luật 95/2025/QH15", "https://vbpl.vn/luat95", "")]
+
+    class TwoSearches(FakeWeb):
+        def search(self, query):
+            self.queries.append(query)
+            return first if len(self.queries) == 1 else second
+
+    llm = ToolLLM(scripted(calls(("web_search", {"query": "Luật 06/2017/QH14"})),
+                           calls(("web_search", {"query": "Luật 95/2025/QH15"})),
+                           ToolTurn("Luật mới [W6] thay luật cũ [W1]; xem lại [W6].")))
+    a = _assistant(indexed_store, llm, web=_web(tmp_path, TwoSearches()))
+    text = "".join(a.run_stream(a.plan_agent(QUESTION)))
+    assert "Luật mới [W1] thay luật cũ [W2]; xem lại [W1]." in text
+    assert "- [W1] [Luật 95/2025/QH15](https://vbpl.vn/luat95)\n- [W2] [Kết quả 1](https://vbpl.vn/a1)" in text
+
+
+def test_usage_is_counted_per_run(indexed_store):
+    class Counted(ToolLLM):
+        def chat(self, messages, tools, max_tokens=None, temperature=None):
+            self.last_usage = (100, 20)
+            return super().chat(messages, tools, max_tokens, temperature)
+
+    llm = Counted(scripted(calls(("search_internal", {"query": "DC Duy Tân"})), ToolTurn("Xong [1].")))
+    a = _assistant(indexed_store, llm)
+    plan = a.plan_agent(QUESTION)
+    "".join(a.run_stream(plan))
+    assert {k: plan.usage[k] for k in ("llm_calls", "tokens_in", "tokens_out", "tool_calls")} == {
+        "llm_calls": 2, "tokens_in": 200, "tokens_out": 40, "tool_calls": 1}
+    assert plan.usage["seconds"] >= 0
+
+
+def test_access_log_records_usage_numbers_only(tmp_path):
+    import json
+    from src.access.policy import Principal
+    from src.gateway.server import AccessLog
+    principal = Principal(email="a@vidu.vn", phong="VP", vai_tro="quan_tri")
+    AccessLog(tmp_path / "log.jsonl").write(principal, "hanoi-metro-hoi-dap", [BB_ID], "agent",
+                                            {"llm_calls": 3, "tokens_in": 900, "tokens_out": 120})
+    row = json.loads((tmp_path / "log.jsonl").read_text(encoding="utf-8"))
+    assert row["usage"] == {"llm_calls": 3, "tokens_in": 900, "tokens_out": 120} and row["outcome"] == "agent"
+
+
+# ---------------------------------------------------------------- đọc PDF đính kèm, find, page, bản scan
+PDF_URL = "https://datafiles.vbpl.vn/tt25.pdf"
+
+
+class LawWeb(FakeWeb):
+    """Trang thông tư có tệp PDF đính kèm; PDF 3 trang, trang 2 là bản scan."""
+
+    def fetch(self, url):
+        self.fetched.append(url)
+        if url == PDF_URL:
+            return WebPage(url, "tt25.pdf", "", pages=["Điều 1. Phạm vi", "", "Điều 12. Bảo trì công trình: định kỳ 6 tháng."],
+                           scan_pages=[1], data=b"%PDF-gia")
+        return WebPage(url, "Thông tư 25/2023/TT-BGTVT", "Số ký hiệu 25/2023/TT-BGTVT", attachments=[("tt25.pdf", PDF_URL)])
+
+
+class FakeOCR:
+    def __init__(self, max_pages=40):
+        self.max_pages = max_pages
+        self.calls = []
+
+    def read(self, att, pages, user_text="", is_blocked=None):
+        self.calls.append(list(pages))
+        return {i: f"Điều 5. Trang scan {i + 1} đã đọc" for i in pages}
+
+
+def _law_run(indexed_store, tmp_path, fetch_args, ocr=None):
+    web = LawWeb()
+    tools = _web(tmp_path, web)
+    tools.ocr = ocr
+    llm = ToolLLM(scripted(calls(("web_search", {"query": "Thông tư 25/2023/TT-BGTVT"})),
+                           calls(("web_fetch", {"url": TT_URL})),
+                           calls(("web_fetch", {"url": PDF_URL, **fetch_args})),
+                           ToolTurn("Thông tư quy định bảo trì 6 tháng [W2].")))
+    a = _assistant(indexed_store, llm, web=tools)
+    text = "".join(a.run_stream(a.plan_agent(QUESTION)))
+    return text, llm, web
+
+
+def test_agent_reads_pdf_attachment_and_finds_article(indexed_store, tmp_path):
+    ocr = FakeOCR()
+    text, llm, web = _law_run(indexed_store, tmp_path, {"find": "bao tri"}, ocr)
+    page_result = _tool_results(llm.turns[2])[-1]
+    assert f"(Tệp đính kèm [W2] tt25.pdf: {PDF_URL})" in page_result, "tệp đính kèm có số riêng, đọc được"
+    pdf_result = _tool_results(llm.turns[3])[-1]
+    assert pdf_result.startswith("[W2] Thông tư 25/2023/TT-BGTVT – tệp tt25.pdf")
+    assert "Điều 12. Bảo trì công trình: định kỳ 6 tháng." in pdf_result, "find không phân biệt dấu"
+    assert ocr.calls == [[1]] and web.fetched == [TT_URL, PDF_URL]
+    assert "> Đọc trang web: https://datafiles.vbpl.vn/tt25.pdf (tìm: bao tri)" in text
+    assert "- [W1] [Thông tư 25/2023/TT-BGTVT – tệp tt25.pdf](https://datafiles.vbpl.vn/tt25.pdf)" in text
+
+
+def test_scanned_pdf_without_ocr_is_reported(indexed_store, tmp_path):
+    _, llm, _ = _law_run(indexed_store, tmp_path, {})
+    pdf_result = _tool_results(llm.turns[3])[-1]
+    assert "1/3 trang là bản scan, chưa bật đọc bản scan (WEB_PDF_OCR=off)" in pdf_result
+    assert "[Trang 1]\nĐiều 1. Phạm vi" in pdf_result and "[Trang 3]\nĐiều 12." in pdf_result
+
+
+def test_pdf_page_parameter_and_ocr_page_limit(indexed_store, tmp_path):
+    ocr = FakeOCR(max_pages=1)
+
+    class TwoScans(LawWeb):
+        def fetch(self, url):
+            page = super().fetch(url)
+            if page.is_pdf:
+                page.pages, page.scan_pages = ["Điều 1", "", "", "Điều 12"], [1, 2]
+            return page
+
+    web = TwoScans()
+    tools = _web(tmp_path, web)
+    tools.ocr = ocr
+    llm = ToolLLM(scripted(calls(("web_search", {"query": "Thông tư 25/2023/TT-BGTVT"})),
+                           calls(("web_fetch", {"url": TT_URL})),
+                           calls(("web_fetch", {"url": PDF_URL, "page": 2})),
+                           ToolTurn("x")))
+    a = _assistant(indexed_store, llm, web=tools)
+    "".join(a.run_stream(a.plan_agent(QUESTION)))
+    pdf_result = _tool_results(llm.turns[3])[-1]
+    assert ocr.calls == [[1]], "chỉ đọc tối đa WEB_PDF_OCR_MAX_PAGES trang mỗi lần"
+    assert "[Trang 1]" not in pdf_result and "[Trang 2]\nĐiều 5. Trang scan 2 đã đọc" in pdf_result
+    assert "Đã đọc bản scan tới trang 2/4; đọc tiếp bằng page=3." in pdf_result
+
+
+def test_excerpt_windows_and_notes():
+    from src.agent.tools import excerpt
+    text = "Mở đầu. " * 300 + "Điều 12. Bảo trì định kỳ." + " Nội dung khác." * 300 + "Điều 30. Bảo trì đột xuất."
+    body, note = excerpt(text, "bảo trì", 5000)
+    assert "Điều 12. Bảo trì định kỳ." in body and "Điều 30. Bảo trì đột xuất." in body and note == ""
+    body, note = excerpt(text, "Bảo trì", 1500)
+    assert "Điều 12" in body and "Điều 30" not in body and note == "Có 2 đoạn chứa 'Bảo trì', đã đưa 1 đoạn."
+    body, note = excerpt(text, "", 100)
+    assert len(body) == 100 and note.startswith("Mới đọc 100/")
+    body, note = excerpt(text, "phòng cháy", 100)
+    assert note.startswith("Không thấy 'phòng cháy'")

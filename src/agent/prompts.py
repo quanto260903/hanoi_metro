@@ -207,7 +207,9 @@ Cách làm:
 7. Trả lời bằng tiếng Việt, ngắn gọn, đi thẳng vào câu hỏi. Không nhắc tên công cụ trong câu trả lời."""
 
 AGENT_WEB_TOOLS = """- web_search: tìm văn bản pháp luật công khai trên web (chỉ các trang được phép). Kết quả đánh số [W1], [W2]…
-- web_fetch: đọc nội dung một trang web đã có trong kết quả web_search (cùng số [Wn])."""
+- web_fetch: đọc một trang web đã có trong kết quả web_search (cùng số [Wn]). Toàn văn luật, thông tư thường là tệp PDF
+  đính kèm của trang (kết quả web_fetch liệt kê kèm số [Wn] riêng): đọc tệp đó, dùng find với từ khóa (vd "bảo trì",
+  "Điều 12") để lấy đúng điều khoản thay vì đọc cả văn bản."""
 
 AGENT_NO_WEB = "- (Tìm kiếm web đang tắt: chỉ dùng được kho nội bộ; nói rõ điều này nếu câu hỏi cần văn bản bên ngoài.)"
 

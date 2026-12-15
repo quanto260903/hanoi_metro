@@ -442,7 +442,18 @@ class AgentConfig(BaseModel):
                                      description="Câu tìm kiếm web dài hơn số từ này bị từ chối (chặn đưa nội dung ra ngoài)")
     web_timeout_seconds: float = Field(default_factory=lambda: float(os.getenv("WEB_TIMEOUT_SECONDS", "10")))
     web_fetch_max_chars: int = Field(default_factory=lambda: int(os.getenv("WEB_FETCH_MAX_CHARS", "8000")),
-                                     description="Số ký tự tối đa lấy từ một trang web đưa cho LLM")
+                                     description="Số ký tự tối đa mỗi lần đọc trang web / PDF đưa cho LLM (agent dùng "
+                                                 "find, page để đọc tiếp phần cần thiết)")
+    web_pdf_ocr: str = Field(
+        default_factory=lambda: os.getenv("WEB_PDF_OCR", "off").strip().lower(),
+        description="Đọc PDF scan tải từ web (luật, thông tư trên chinhphu.vn thường là bản scan): vlm (VLM_*, ~12 s/trang, "
+                    "có sổ chi phí – đọc lại cùng file không tốn, tính vào VLM_BUDGET_USD), rapidocr (trên máy, mất dấu), "
+                    "off = báo là bản scan, không đọc"
+    )
+    web_pdf_ocr_max_pages: int = Field(
+        default_factory=lambda: int(os.getenv("WEB_PDF_OCR_MAX_PAGES", "40")),
+        description="Số trang scan tối đa đọc trong một lần gọi web_fetch (đọc tiếp bằng page)"
+    )
     web_audit_log: str = Field(
         default_factory=lambda: os.getenv("WEB_AUDIT_LOG", "data/web_search_log.jsonl"),
         description="Sổ tra cứu web: ai, lúc nào, câu tìm kiếm / địa chỉ gửi ra ngoài, trạng thái (không ghi câu hỏi gốc); "

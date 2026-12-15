@@ -4,6 +4,7 @@ import httpx
 import pytest
 
 from src.agent.web import (QueryGuard, QueryRejected, SearxngClient, WebAuditLog, WebUnavailable, code_issuer,
+                           pdf_attachments,
                            host_allowed, html_text)
 from src.config import DEFAULT_PUBLIC_ISSUERS
 
@@ -126,7 +127,7 @@ def test_fetch_checks_every_redirect_and_truncates():
         c.fetch("https://vbpl.vn/ra-ngoai")
     with pytest.raises(QueryRejected):
         c.fetch("https://evil.example/x")
-    with pytest.raises(WebUnavailable, match="application/pdf"):
+    with pytest.raises(WebUnavailable, match="Không đọc được file PDF"):
         c.fetch("https://vbpl.vn/file.pdf")
 
 
@@ -136,3 +137,42 @@ def test_audit_log_records_outbound_query_without_question(tmp_path):
     row = json.loads((tmp_path / "web.jsonl").read_text(encoding="utf-8"))
     assert row["nguoi"] == "a@vidu.vn" and row["noi_dung"] == "Thông tư 25/2023/TT-BGTVT" and row["so_ket_qua"] == 3
     WebAuditLog(None).write("a", "tim", "x", "ok")      # tắt sổ: không lỗi
+
+
+# ---------------------------------------------------------------- PDF và tệp đính kèm
+def make_pdf(pages) -> bytes:
+    """PDF thật dựng bằng PyMuPDF; trang chuỗi rỗng = trang scan (không có lớp chữ)."""
+    import fitz
+    doc = fitz.open()
+    for text in pages:
+        page = doc.new_page()
+        if text:
+            page.insert_text((72, 72), text)
+    data = doc.tobytes()
+    doc.close()
+    return data
+
+
+def test_pdf_attachments_resolve_relative_links_and_keep_allowed_sites():
+    links = [("/files/06.signed.pdf", "06.signed.pdf"), ("https://datafiles.chinhphu.vn/vbpq/95qh.signed.pdf", "95qh"),
+             ("https://evil.example/x.pdf", "x.pdf"), ("/tin-tuc", "Tin tức"), ("/files/06.signed.pdf", "trùng")]
+    assert pdf_attachments(links, "https://vanban.chinhphu.vn/default.aspx?docid=1", ["chinhphu.vn"]) == [
+        ("06.signed.pdf", "https://vanban.chinhphu.vn/files/06.signed.pdf"),
+        ("95qh", "https://datafiles.chinhphu.vn/vbpq/95qh.signed.pdf")]
+
+
+def test_fetch_reads_pdf_pages_and_marks_scans_and_lists_html_attachments():
+    pdf = make_pdf(["Dieu 1. Pham vi dieu chinh cua luat nay ve duong sat do thi va quoc gia.", ""])
+
+    def handler(request: httpx.Request):
+        if request.url.path == "/luat.pdf":
+            return httpx.Response(200, headers={"content-type": "application/pdf"}, content=pdf)
+        return httpx.Response(200, headers={"content-type": "text/html"},
+                              text="<title>Luật</title><p>Tài liệu đính kèm <a href='/luat.pdf'>luat.pdf</a></p>")
+
+    c = _client(handler)
+    page = c.fetch("https://vbpl.vn/vb")
+    assert page.attachments == [("luat.pdf", "https://vbpl.vn/luat.pdf")] and not page.is_pdf
+    doc = c.fetch("https://vbpl.vn/luat.pdf")
+    assert doc.is_pdf and doc.title == "luat.pdf" and len(doc.pages) == 2 and doc.scan_pages == [1]
+    assert "Pham vi dieu chinh" in doc.pages[0]

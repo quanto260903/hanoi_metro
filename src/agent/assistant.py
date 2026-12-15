@@ -157,12 +157,25 @@ def _distinctive_terms(text: str) -> set:
 _RX_FACT = re.compile(r"\d{1,5}(?:[/.,:-]\d+)+|(?<![\d\[])\d{2,}(?![\d\]])|\b[A-ZĐ]{1,6}\d[A-Z0-9-]{2,}\b")
 
 
+_RX_DATE = re.compile(r"(?<!\d)(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})(?!\d)")
+_RX_DATE_WORDS = re.compile(r"(?i)ngày\s+(\d{1,2})\s+tháng\s+(\d{1,2})\s+năm\s+(\d{4})")
+
+
+def _date_keys(text: str) -> set:
+    """'01/07/2018', '1-7-2018', '01.07.2018', 'ngày 01 tháng 7 năm 2018' → cùng khóa (1, 7, 2018)."""
+    found = _RX_DATE.findall(text) + _RX_DATE_WORDS.findall(text)
+    return {(int(d), int(m), int(y)) for d, m, y in found}
+
+
 def unsupported_facts(body: str, context: str) -> List[str]:
-    """Số liệu, ngày tháng, mã trong câu trả lời mà không có trong tài liệu nguồn: dấu hiệu LLM bịa, cần người kiểm tra."""
+    """Số liệu, ngày tháng, mã trong câu trả lời mà không có trong tài liệu nguồn: dấu hiệu LLM bịa, cần người kiểm tra.
+    Ngày so theo giá trị, không theo cách viết: nguồn ghi '01-07-2018' mà câu trả lời viết '01/07/2018' là khớp."""
     text = re.sub(r"\[\d+\]", " ", body)
     compact = context.replace(" ", "")
+    dates = _date_keys(context)
     facts = dict.fromkeys(m.group(0).rstrip(".,") for m in _RX_FACT.finditer(text))
-    return [f for f in facts if f not in context and f.replace(" ", "") not in compact]
+    return [f for f in facts if f not in context and f.replace(" ", "") not in compact
+            and not (_date_keys(f) and _date_keys(f) <= dates)]
 
 
 # (doc_id, source_file, pages) → URL mở file gốc tại trang được trích; None = trích dẫn dạng chữ
@@ -592,7 +605,7 @@ class DocumentAssistant:
         run = AgentRun(self.llm, box, question, self.cfg.organization, history=history, max_steps=self.cfg.agent_max_steps,
                        temperature=self.cfg.temperature, outbound=guard, linker=self.linker,
                        finish_notes=lambda ids: document_warnings(self.store, ids, self.cfg.low_read_ratio))
-        return Plan(runner=run.stream, extra_doc_ids=used)
+        return Plan(runner=run.stream, extra_doc_ids=used, usage=run.usage)
 
     def ask(self, question: str, filters: Optional[Filters] = None) -> Answer:
         return self.run(self.plan_ask(question, filters))
@@ -834,6 +847,7 @@ class Plan:
     draft: Optional["DraftForm"] = None                # bản soạn thảo: thông tin thể thức để xuất .docx
     # vòng lặp agent: tự sinh toàn bộ nội dung (gọi LLM nhiều lượt); extra_doc_ids được điền dần trong lúc chạy
     runner: Optional[Callable[[], Iterator[str]]] = None
+    usage: Dict[str, float] = field(default_factory=dict)  # agent: số lượt gọi LLM, token, công cụ, thời gian (điền khi chạy)
 
     @property
     def doc_ids(self) -> List[str]:

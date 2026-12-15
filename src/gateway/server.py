@@ -485,11 +485,15 @@ class AccessLog:
         self.path = Path(path) if path else None
         self._lock = threading.Lock()
 
-    def write(self, principal: Principal, model: str, doc_ids: List[str], outcome: str) -> None:
+    def write(self, principal: Principal, model: str, doc_ids: List[str], outcome: str,
+              usage: Optional[dict] = None) -> None:
+        """usage: chi phí lượt agent (số lượt gọi LLM, token vào/ra, số lần gọi công cụ, giây) – chỉ con số."""
         if self.path is None:
             return
         rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "email": principal.email, "phong": principal.phong,
                "vai_tro": principal.vai_tro, "model": model, "outcome": outcome, "doc_ids": doc_ids}
+        if usage:
+            rec["usage"] = dict(usage)
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             with self._lock, self.path.open("a", encoding="utf-8") as fh:
@@ -612,7 +616,7 @@ def create_app(assistant_factory, api_key: str, links: Optional[DocumentLinks] =
                         yield from assistant.run_stream(plan)
                     finally:
                         if pol.enabled:
-                            access_log.write(principal, model, plan.doc_ids, "agent")
+                            access_log.write(principal, model, plan.doc_ids, "agent", plan.usage)
                     return
                 if pol.enabled:
                     access_log.write(principal, model, plan.doc_ids, "ok")

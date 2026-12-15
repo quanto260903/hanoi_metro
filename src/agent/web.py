@@ -21,10 +21,10 @@ import logging
 import re
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Callable, List, Optional, Protocol, Sequence
+from typing import Callable, List, Optional, Protocol, Sequence, Tuple
 from urllib.parse import urljoin, urlparse
 
 import httpx
@@ -50,8 +50,16 @@ class WebHit:
 class WebPage:
     url: str
     title: str
-    text: str
+    text: str                                                   # trang HTML; PDF thì để trống, chữ nằm trong pages
     truncated: bool = False
+    pages: List[str] = field(default_factory=list)              # PDF: chữ từng trang (trang scan gần như trống)
+    scan_pages: List[int] = field(default_factory=list)         # PDF: chỉ số (từ 0) trang không có lớp chữ
+    data: Optional[bytes] = field(default=None, repr=False)     # PDF: byte gốc, để đọc bản scan khi cần
+    attachments: List[Tuple[str, str]] = field(default_factory=list)   # HTML: (tên, địa chỉ) tệp PDF đính kèm được phép
+
+    @property
+    def is_pdf(self) -> bool:
+        return self.data is not None
 
 
 class WebSearch(Protocol):
@@ -127,6 +135,9 @@ class _TextParser(HTMLParser):
         self._in_title = False
         self._stack: List[tuple] = []         # (thẻ, là khối nội dung chính)
         self._in_main = 0
+        self.links: List[Tuple[str, str]] = []   # (href, chữ của liên kết)
+        self._href: Optional[str] = None
+        self._link_text: List[str] = []
 
     def _emit(self, text: str) -> None:
         self.parts.append(text)
@@ -134,6 +145,9 @@ class _TextParser(HTMLParser):
             self.main.append(text)
 
     def handle_starttag(self, tag, attrs):
+        if tag == "a":
+            self._href = dict(attrs).get("href") or None
+            self._link_text = []
         if tag in self.SKIP:
             self._skip += 1
             return
@@ -149,6 +163,9 @@ class _TextParser(HTMLParser):
             self._emit("\n")
 
     def handle_endtag(self, tag):
+        if tag == "a" and self._href is not None:
+            self.links.append((self._href, " ".join("".join(self._link_text).split())))
+            self._href = None
         if tag in self.SKIP:
             self._skip = max(0, self._skip - 1)
             return
@@ -165,6 +182,8 @@ class _TextParser(HTMLParser):
             self._emit("\n")
 
     def handle_data(self, data):
+        if self._href is not None:
+            self._link_text.append(data)
         if self._in_title:
             self.title += data
         elif not self._skip:
@@ -179,24 +198,61 @@ def _clean(parts: Sequence[str]) -> str:
     return "\n".join(line for line in lines if line)
 
 
-def html_text(html: str) -> tuple:
-    """(tiêu đề, chữ). Có khối nội dung chính đủ dài thì chỉ lấy khối đó: trang cổng thông tin để menu, thời tiết, tin
-    liên quan trước phần toàn văn, cắt theo WEB_FETCH_MAX_CHARS thì mất hết phần cần đọc."""
+def _parse(html: str) -> _TextParser:
     p = _TextParser()
     p.feed(html)
+    return p
+
+
+def _text_of(p: _TextParser) -> Tuple[str, str]:
     main = _clean(p.main)
     return " ".join(p.title.split()), main if len(main) >= MAIN_MIN_CHARS else _clean(p.parts)
+
+
+def html_text(html: str) -> Tuple[str, str]:
+    """(tiêu đề, chữ). Có khối nội dung chính đủ dài thì chỉ lấy khối đó: trang cổng thông tin để menu, thời tiết, tin
+    liên quan trước phần toàn văn, cắt theo WEB_FETCH_MAX_CHARS thì mất hết phần cần đọc."""
+    return _text_of(_parse(html))
+
+
+_RX_PDF = re.compile(r"(?i)\.pdf(?:$|[?#])")
+MAX_ATTACHMENTS = 5
+
+
+def pdf_attachments(links: Sequence[Tuple[str, str]], base_url: str, domains: Sequence[str]) -> List[Tuple[str, str]]:
+    """Tệp PDF đính kèm trên trang (toàn văn luật, thông tư thường nằm ở đây): chỉ địa chỉ thuộc trang được phép."""
+    out, seen = [], set()
+    for href, label in links:
+        url = urljoin(base_url, href.strip())
+        if url in seen or not (_RX_PDF.search(url) or _RX_PDF.search(label + "#")) or not host_allowed(url, domains):
+            continue
+        seen.add(url)
+        out.append((label or urlparse(url).path.rsplit("/", 1)[-1], url))
+        if len(out) >= MAX_ATTACHMENTS:
+            break
+    return out
+
+
+def pdf_pages(data: bytes) -> List[str]:
+    import fitz
+    try:
+        with fitz.open(stream=data, filetype="pdf") as doc:
+            return [page.get_text() for page in doc]
+    except Exception as e:                      # file hỏng / không phải PDF
+        raise WebUnavailable(f"Không đọc được file PDF: {type(e).__name__}") from e
 
 
 # ---------------------------------------------------------------- SearXNG
 class SearxngClient:
     def __init__(self, base_url: str, allowed_domains: Sequence[str], max_results: int = 5, timeout: float = 10.0,
-                 max_chars: int = 8000, max_bytes: int = 3_000_000, client: Optional[httpx.Client] = None):
+                 max_chars: int = 400_000, max_bytes: int = 3_000_000, max_pdf_bytes: int = 20_000_000,
+                 client: Optional[httpx.Client] = None):
         self.base_url = base_url.rstrip("/")
         self.domains = [d.strip().lower() for d in allowed_domains if d.strip()]
         self.max_results = max_results
         self.max_chars = max_chars
         self.max_bytes = max_bytes
+        self.max_pdf_bytes = max_pdf_bytes
         self.http = client or httpx.Client(timeout=timeout, headers={"User-Agent": "hanoi-metro-agent"})
 
     def search(self, query: str) -> List[WebHit]:
@@ -241,12 +297,22 @@ class SearxngClient:
         except httpx.HTTPError as e:
             raise WebUnavailable(f"Không đọc được trang: {type(e).__name__}") from e
         kind = r.headers.get("content-type", "").lower()
+        if "pdf" in kind or ("octet-stream" in kind and _RX_PDF.search(current)):
+            if len(r.content) > self.max_pdf_bytes:
+                raise WebUnavailable(f"File PDF lớn hơn {self.max_pdf_bytes // 1_000_000} MB.")
+            from src.files.scan import scan_pages
+            pages = pdf_pages(r.content)
+            name = urlparse(current).path.rsplit("/", 1)[-1]
+            return WebPage(current, name, "", pages=pages, scan_pages=scan_pages(pages), data=r.content)
         if "html" not in kind and "text/plain" not in kind:
-            raise WebUnavailable(f"Chưa hỗ trợ đọc loại nội dung '{kind.split(';')[0] or 'không rõ'}' (chỉ đọc trang HTML).")
+            raise WebUnavailable(f"Chưa hỗ trợ đọc loại nội dung '{kind.split(';')[0] or 'không rõ'}' (chỉ đọc HTML, PDF).")
         raw = r.text[: self.max_bytes]
-        title, text = html_text(raw) if "html" in kind else ("", raw)
-        cut = len(text) > self.max_chars
-        return WebPage(current, title, text[: self.max_chars], cut)
+        if "html" not in kind:
+            return WebPage(current, "", raw[: self.max_chars], len(raw) > self.max_chars)
+        parsed = _parse(raw)
+        title, text = _text_of(parsed)
+        return WebPage(current, title, text[: self.max_chars], len(text) > self.max_chars,
+                       attachments=pdf_attachments(parsed.links, current, self.domains))
 
 
 # ---------------------------------------------------------------- sổ kiểm soát dữ liệu ra ngoài

@@ -16,7 +16,8 @@ Dùng cho câu cần cả kho nội bộ lẫn văn bản pháp luật bên ngo�
 import json
 import logging
 import re
-from typing import Callable, Iterator, List, Optional, Sequence
+import time
+from typing import Callable, Iterator, List, Optional, Sequence, Tuple
 
 from src.agent import prompts
 from src.agent.llm import ToolCall, ToolChatModel
@@ -35,7 +36,10 @@ def _progress(call: ToolCall) -> str:
     text = {"search_internal": ("Tìm trong kho nội bộ", a.get("query")),
             "read_document": ("Đọc văn bản nội bộ", a.get("document")),
             "web_search": ("Tìm trên web", a.get("query")),
-            "web_fetch": ("Đọc trang web", a.get("url"))}.get(call.name, ("Bước", call.name))
+            "web_fetch": ("Đọc trang web", " ".join(x for x in (str(a.get("url") or ""),
+                                                                  f"(tìm: {a['find']})" if a.get("find") else "",
+                                                                  f"(từ trang {a['page']})" if a.get("page") else "") if x))
+            }.get(call.name, ("Bước", call.name))
     detail = " ".join(str(text[1] or "").split())[:120]
     return f"> {text[0]}: {detail}\n" if detail else f"> {text[0]}\n"
 
@@ -66,14 +70,33 @@ class AgentRun:
             user = f"LỊCH SỬ HỘI THOẠI GẦN ĐÂY (chỉ để hiểu câu hỏi, không phải nguồn):\n{history}\n\n{user}"
         self.messages: List[dict] = [{"role": "system", "content": system}, {"role": "user", "content": user}]
         self.steps = 0
+        # chi phí của lượt chạy (không có nội dung): số lần gọi LLM, token vào/ra, số lần gọi công cụ, thời gian
+        self.usage = {"llm_calls": 0, "tokens_in": 0, "tokens_out": 0, "tool_calls": 0, "seconds": 0.0}
 
     def _chat(self, tools: Sequence[dict]):
         # nội dung văn bản nội bộ đã nằm trong self.messages: kiểm tra lại trước MỖI lần gửi ra LLM bên ngoài
         if self.outbound is not None and getattr(self.llm, "external", False) and self.tools.doc_ids:
             self.outbound(self.tools.doc_ids)
-        return self.llm.chat(self.messages, tools, temperature=self.temperature)
+        turn = self.llm.chat(self.messages, tools, temperature=self.temperature)
+        self.usage["llm_calls"] += 1
+        used = getattr(self.llm, "last_usage", None)
+        if used:
+            self.usage["tokens_in"] += used[0]
+            self.usage["tokens_out"] += used[1]
+        return turn
 
     def stream(self) -> Iterator[str]:
+        started = time.monotonic()
+        try:
+            yield from self._stream()
+        finally:
+            u = self.usage
+            u["tool_calls"] = self.steps
+            u["seconds"] = round(time.monotonic() - started, 1)
+            logger.info(f"Agent: {u['llm_calls']} lượt gọi LLM, {u['tokens_in']} token vào, {u['tokens_out']} token ra, "
+                        f"{u['tool_calls']} lần gọi công cụ, {u['seconds']} s")
+
+    def _stream(self) -> Iterator[str]:
         body = ""
         for _ in range(self.max_steps):
             turn = self._chat(self.tools.specs)
@@ -100,9 +123,9 @@ class AgentRun:
         internal = {s.n: s for s in self.tools.internal}
         web = {s.n: s for s in self.tools.web_sources}
         cited_in = [internal[n] for n in sorted({int(x) for x in _RX_INTERNAL.findall(body)}) if n in internal]
-        cited_web = [web[n] for n in sorted({int(x) for x in _RX_WEB.findall(body)}) if n in web]
         unknown = sorted({f"[{x}]" for x in _RX_INTERNAL.findall(body) if int(x) not in internal}
                          | {f"[W{x}]" for x in _RX_WEB.findall(body) if int(x) not in web})
+        body, cited_web = _renumber_web(body, web)
         if unknown:
             notes.append("Cần kiểm tra – trích dẫn không có trong các nguồn đã tra: " + ", ".join(unknown))
         facts = unsupported_facts(_RX_WEB.sub(" ", body), "\n".join(self.tools.context))
@@ -118,9 +141,21 @@ class AgentRun:
         if cited_in:
             parts.append(sources_block(cited_in, title="Nguồn nội bộ", linker=self.linker))
         if cited_web:
-            parts.append("**Nguồn web:**\n" + "\n".join(f"- [W{s.n}] [{_md(s.title)}]({s.url})" for s in cited_web))
+            parts.append("**Nguồn web:**\n" + "\n".join(f"- [W{n}] [{_md(s.title)}]({s.url})" for n, s in cited_web))
         text = "\n\n".join(parts)
         return text + ("\n\n" + "\n".join(f"> {n}" for n in notes) if notes else "")
+
+
+def _renumber_web(body: str, web: dict) -> Tuple[str, List[Tuple[int, object]]]:
+    """Đánh số lại nguồn web được trích theo thứ tự xuất hiện: mỗi lần tìm web đăng ký 5 kết quả nên câu trả lời hay trích
+    [W1] rồi [W6]; người đọc tưởng thiếu W2–W5. Số không có thật giữ nguyên (đã ghi chú cần kiểm tra)."""
+    order: dict = {}
+    for x in _RX_WEB.findall(body):
+        n = int(x)
+        if n in web and n not in order:
+            order[n] = len(order) + 1
+    body = _RX_WEB.sub(lambda m: f"[W{order[int(m.group(1))]}]" if int(m.group(1)) in order else m.group(0), body)
+    return body, [(new, web[old]) for old, new in order.items()]
 
 
 def _md(text: str) -> str:
