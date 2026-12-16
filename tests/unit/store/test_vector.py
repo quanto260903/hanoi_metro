@@ -101,3 +101,21 @@ def test_sync_vector_reports_then_repairs_stale_payloads(qdrant, store):
     done = cmd_sync_vector(store, qdrant, apply=True)
     assert done["da_ghi"] == 2 and qdrant.access_payloads()[ids(1)] == {"BGD"}
     assert cmd_sync_vector(store, qdrant)["khop"] == len(LABELS)
+
+
+def test_idf_can_be_switched_on_existing_collection():
+    from unittest.mock import MagicMock
+
+    from qdrant_client import models
+
+    from src.store.vector import QdrantBranch
+    client, embedder = MagicMock(), MagicMock(engine="api")
+    branch = QdrantBranch(client, embedder, "c")
+    branch.set_idf(True)
+    sent = client.update_collection.call_args.kwargs["sparse_vectors_config"]["sparse"]
+    assert sent.modifier == models.Modifier.IDF
+    branch.set_idf(False)
+    assert client.update_collection.call_args.kwargs["sparse_vectors_config"]["sparse"].modifier == models.Modifier.NONE
+    embedder.engine = "flag_embedding"
+    with pytest.raises(ValueError):
+        branch.set_idf(True)

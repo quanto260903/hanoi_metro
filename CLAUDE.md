@@ -152,8 +152,11 @@ Câu hỏi "văn bản … về giao việc" (không có chữ "nhiệm vụ") v
 - Danh mục tên gọi nằm trong `config/map/` và bảng `entity_aliases` (SQLite), nạp lại mỗi 5 phút.
 
 **Bước 5 – Tìm lai** (`src/retrieval/engine.py`, `SearchEngine.search`)
-- Lượt 1 tìm trong phạm vi bản đồ, lấy tối đa k − `MAP_GLOBAL_SLOTS` (mặc định 1) đoạn. Lượt 2 tìm trên toàn kho
-  để bù cho đủ k=8, nên văn bản đúng chủ đề mà bản đồ chưa nối (văn bản gửi chung cả Công ty) vẫn có chỗ.
+- Kết quả tìm trong phạm vi bản đồ và kết quả tìm toàn kho được **xen kẽ 1–1** (`MAP_INTERLEAVE=on`), vì bản đồ thiếu văn bản
+  đúng ở khoảng 1/3 số câu có tên thực thể. `off` = chia chỗ cũ: phạm vi lấy k − `MAP_GLOBAL_SLOTS` đoạn, toàn kho bù cho đủ k.
+- Nhánh vector thưa là BM25 theo từ; IDF do Qdrant tính lúc truy vấn (`python -m src.cli idf [bat|tat]`, có hiệu lực ngay).
+  Đo 16/12 trên 504 câu (xen kẽ + IDF): R@5 351 → 366, đoạn có đáp án nằm trong phần gửi LLM 369 → 379; mất 3 câu tự sinh
+  kiểu "Văn bản của <cơ quan> về <chủ đề chung>". Chỉ bật IDF, không xen kẽ: gần như không đổi.
 - Khi có phạm vi bản đồ, mỗi lượt chạy **hai câu tìm** rồi xen kẽ kết quả (`_both`): cả câu, và phần chủ đề đã bỏ
   tên thực thể (`strip_phrases`). Chỉ dùng phần chủ đề thì mất tín hiệu "văn bản CỦA đơn vị" (đo: R@10 câu có tên
   đơn vị 77% → 70%); chỉ dùng cả câu thì tên đơn vị lấn át chủ đề ("hạ tầng truyền dẫn của XN2A" ra thông báo chung).

@@ -51,6 +51,8 @@ def main(argv=None) -> int:
     s.add_argument("--file", type=Path, action="append")
     s.add_argument("--dir", type=Path, help="Thư mục Markdown cần nạp (mặc định PROCESSED_MD_DIR; toàn kho: data/corpus_md)")
     sub.add_parser("status")
+    s = sub.add_parser("idf", help="xem / bật / tắt IDF của nhánh từ ngữ trên Qdrant (có hiệu lực ngay, không lập chỉ mục lại)")
+    s.add_argument("trang_thai", nargs="?", choices=["bat", "tat"])
     s = sub.add_parser("trang-cho", help="ghi số trang scan chưa đọc (frontmatter pending_api_pages) vào chỉ mục, "
                                          "không lập chỉ mục lại – để bản tóm tắt báo văn bản còn thiếu trang")
     s.add_argument("--dir", type=Path, default=Path("data/corpus_md"))
@@ -106,6 +108,12 @@ def main(argv=None) -> int:
         for f, err in report.failed.items():
             print(f"  LỖI {f}: {err}")
         return 1 if report.failed else 0
+
+    if args.cmd == "idf":
+        if args.trang_thai:
+            rt.vector.set_idf(args.trang_thai == "bat")
+        print("IDF nhánh từ ngữ:", "bật" if rt.vector.idf_enabled() else "tắt")
+        return 0
 
     if args.cmd == "trang-cho":
         pending = {}

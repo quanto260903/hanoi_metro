@@ -219,6 +219,10 @@ class RetrievalConfig(BaseModel):
         default_factory=lambda: int(os.getenv("ENTITY_MAP_MAX_DOCS", "1500")),
         description="Bản đồ chỉ ra nhiều văn bản hơn số này thì không thu hẹp phạm vi tìm (quá rộng, không có ích)"
     )
+    map_interleave: bool = Field(
+        default_factory=lambda: os.getenv("MAP_INTERLEAVE", "on").strip().lower() not in ("off", "0", "false"),
+        description="Xen kẽ 1–1 kết quả trong phạm vi bản đồ với kết quả toàn kho; off = chia chỗ theo MAP_GLOBAL_SLOTS"
+    )
     map_global_slots: int = Field(
         default_factory=lambda: int(os.getenv("MAP_GLOBAL_SLOTS", "1")),
         description="Khi bản đồ thu hẹp phạm vi: số kết quả (trong SEARCH_FINAL_K) luôn lấy từ toàn kho; 0 = như cũ"

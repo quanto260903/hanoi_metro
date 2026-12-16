@@ -65,7 +65,7 @@ class QdrantBranch:
             self.client.create_collection(
                 collection_name=self.collection,
                 vectors_config={"dense": models.VectorParams(size=self.embedder.dimension, distance=models.Distance.COSINE, on_disk=True)},
-                sparse_vectors_config={"sparse": models.SparseVectorParams()},
+                sparse_vectors_config={"sparse": models.SparseVectorParams(modifier=models.Modifier.IDF if self._lexical_sparse else None)},
                 quantization_config=models.ScalarQuantization(
                     scalar=models.ScalarQuantizationConfig(type=models.ScalarType.INT8, always_ram=True)
                 ),
@@ -73,6 +73,23 @@ class QdrantBranch:
             for field_name, schema in _PAYLOAD_INDEXES.items():
                 self.client.create_payload_index(self.collection, field_name=field_name, field_schema=schema)
         self._ready = True
+
+    @property
+    def _lexical_sparse(self) -> bool:
+        """Vector thưa là BM25 theo từ (chưa có IDF), khác trọng số từ vựng bge-m3 (FlagEmbedding) đã tính độ quan trọng của từ."""
+        return getattr(self.embedder, "engine", "") != "flag_embedding"
+
+    def idf_enabled(self) -> bool:
+        sparse = self.client.get_collection(self.collection).config.params.sparse_vectors or {}
+        return "sparse" in sparse and sparse["sparse"].modifier == models.Modifier.IDF
+
+    def set_idf(self, on: bool) -> None:
+        """Bật / tắt IDF (từ hiếm như "HN02A005" nặng hơn "là", "nào") trên collection đang có: Qdrant tính lúc truy vấn nên có
+        hiệu lực ngay, không phải tạo lại vector."""
+        if on and not self._lexical_sparse:
+            raise ValueError("Vector thưa của bge-m3 (FlagEmbedding) đã có trọng số từ, không dùng thêm IDF")
+        self.client.update_collection(self.collection, sparse_vectors_config={
+            "sparse": models.SparseVectorParams(modifier=models.Modifier.IDF if on else models.Modifier.NONE)})
 
     def index(self, doc: DocRecord, chunks: Sequence[Chunk], phong: Sequence[str] = ()) -> None:
         self.ensure_collection()

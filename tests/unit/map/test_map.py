@@ -293,3 +293,21 @@ def test_generic_and_syllable_aliases_are_not_matched():
     m = AliasMatcher([("dong", "dia_diem:auto-1"), ("cong ty", "co_quan:auto-2"), ("ha dong", "dia_diem:HD")])
     assert m.find("Hợp đồng với Công ty SAMAN") == []
     assert [e for e, _, _ in m.find("ga Hà Đông")] == ["dia_diem:HD"]
+
+
+def test_interleave_lets_best_global_hit_rank_second_when_map_misses_it(mapped):
+    """Bản đồ thiếu văn bản đúng: đoạn hạng 1 toàn kho đứng ngay sau kết quả đầu của phạm vi, không bị dồn xuống cuối."""
+    put(mapped, ids(5), ["Hạ tầng truyền dẫn cáp quang của Xí nghiệp Vận hành Tuyến 2A đã triển khai tại hai depot."],
+        so_hieu="13/MBF", co_quan="MobiFone", trich_yeu="Khảo sát hạ tầng truyền dẫn", nam=2026, loai_vb="CV")
+    q = "hạ tầng truyền dẫn cáp quang của Xí nghiệp Vận hành Tuyến 2A"
+
+    def ranks(**cfg):
+        eng = SearchEngine(mapped, [mapped], AbbreviationDictionary([]), entity_map=EntityMap(mapped),
+                           config=SearchConfig(final_k=8, **cfg))
+        res = eng.search(q)
+        assert ids(5) not in res.map_scope.doc_ids
+        return [ev.doc.doc_id for ev in res.evidence]
+
+    got = ranks()
+    assert got.index(ids(5)) <= 1 and len(set(got)) > 1
+    assert ranks(map_interleave=False).index(ids(5)) >= got.index(ids(5))

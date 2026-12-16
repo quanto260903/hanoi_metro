@@ -10,6 +10,7 @@ import logging
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
+from itertools import zip_longest
 from typing import Dict, List, Optional, Sequence, Set, Tuple, Union
 
 from src.indexing.models import Chunk, DocRecord, ParentSection
@@ -36,6 +37,9 @@ class SearchConfig:
     # số chỗ trong final_k luôn dành cho kết quả tìm trên toàn kho khi bản đồ đã thu hẹp phạm vi: văn bản đúng chủ đề
     # nhưng bản đồ chưa nối với thực thể (thiếu cạnh, văn bản gửi chung cả Công ty) vẫn có cơ hội lọt vào
     map_global_slots: int = 1
+    # True: xen kẽ 1–1 kết quả trong phạm vi bản đồ với kết quả toàn kho thay vì chia chỗ cố định. Bản đồ thiếu văn bản đúng ở
+    # ~1/3 số câu có tên thực thể; chia chỗ 7+1 đẩy đoạn hạng 1 toàn kho xuống cuối (đo 16/12: R@5 150 → 161/230 câu)
+    map_interleave: bool = True
 
 
 @dataclass
@@ -189,12 +193,18 @@ class SearchEngine:
 
     def _retrieve(self, q: ParsedQuery, f: Filters, k: int, branches: Optional[Sequence[str]],
                   scope) -> Tuple[List[Evidence], List[str]]:
-        """Phạm vi bản đồ trước (xếp hạng cả câu + phần chủ đề, chừa chỗ cho toàn kho), rồi bù từ toàn kho cho đủ k."""
+        """Xen kẽ kết quả trong phạm vi bản đồ (cả câu + phần chủ đề) với kết quả toàn kho. map_interleave=False: phạm vi
+        bản đồ trước, chừa map_global_slots chỗ cho toàn kho, rồi bù cho đủ k."""
         degraded: List[str] = []
         top: List[Evidence] = []
         rank_q = q
         if scope is not None and scope.doc_ids and not scope.too_broad:
             rank_q = self._topic_query(q, scope)
+            if self.cfg.map_interleave:
+                scoped, degraded = self._both(q, rank_q, replace(f, doc_ids=sorted(scope.doc_ids)), k, branches)
+                whole, failed = self._search(q, f, k, branches)
+                mixed = [ev for pair in zip_longest(scoped, whole) for ev in pair if ev is not None]
+                return self._merge([], mixed, k), list(dict.fromkeys(degraded + failed))
             keep = max(1, k - max(0, self.cfg.map_global_slots))
             top, degraded = self._both(q, rank_q, replace(f, doc_ids=sorted(scope.doc_ids)), keep, branches)
         if len(top) < k:
