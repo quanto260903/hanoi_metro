@@ -359,15 +359,17 @@ def build_blocks(lines: List[Line]) -> List[Block]:
             continue
         if s.lower().startswith("<table"):
             flush_text()
+            # VLM đọc từng trang một: bảng thiếu </table> (kết quả bị cắt) kết thúc ở cuối trang, không nuốt các trang sau
             j = i
-            parts = []
-            while j < len(lines):
-                parts.append(lines[j].text)
-                if "</table>" in lines[j].text.lower():
-                    break
+            depth = 0
+            while j < len(lines) and lines[j].page == ln.page:
+                low = lines[j].text.lower()
+                depth += low.count("<table") - low.count("</table>")
                 j += 1
-            _append_table(blocks, "\n".join(parts).strip(), ln.page, lines[min(j, len(lines) - 1)].page)
-            i = j + 1
+                if depth <= 0:
+                    break
+            _append_table(blocks, "\n".join(x.text for x in lines[i:j]).strip(), ln.page, ln.page)
+            i = j
             continue
         heading = classify_heading(s)
         if heading:
@@ -385,7 +387,7 @@ def _append_table(blocks: List[Block], text: str, page_from: int, page_to: int) 
     """Ghép bảng vắt qua trang: bảng liền sau bảng cùng số cột (chỉ cách nhau ranh giới trang) được nối lại."""
     prev = blocks[-1] if blocks else None
     if prev and prev.kind == "table" and page_from > prev.page_to and not text.lower().startswith("<table"):
-        prev_header, _ = table_rows(prev.text)
+        prev_header, prev_rows = table_rows(prev.text)
         header, rows = table_rows(text)
         if prev_header and len(header) == len(prev_header):
             body_lines = text.splitlines()
@@ -393,6 +395,9 @@ def _append_table(blocks: List[Block], text: str, page_from: int, page_to: int) 
             same = difflib.SequenceMatcher(None, fold(" ".join(header)), fold(" ".join(prev_header))).ratio() >= 0.85
             if same:
                 body_lines = body_lines[2:] if len(body_lines) > 1 and "---" in body_lines[1] else body_lines[1:]
+            if prev.text.lstrip().lower().startswith("<table"):
+                # trang trước là HTML, trang này là Markdown: đưa về một dạng, nếu không table_rows chỉ đọc phần HTML
+                prev.text = _md_table(prev_header, prev_rows)
             prev.text = prev.text + "\n" + "\n".join(body_lines)
             prev.page_to = page_to
             return
@@ -403,7 +408,14 @@ def _append_table(blocks: List[Block], text: str, page_from: int, page_to: int) 
 # 4. Bảng: đọc hàng, làm phẳng, chia nhỏ
 # ------------------------------------------------------------------------------
 def _split_md_row(line: str) -> List[str]:
-    return [c.strip() for c in line.strip().strip("|").split("|")]
+    return [c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
+
+
+def _md_table(header: List[str], rows: List[List[str]]) -> str:
+    def line(cells: List[str]) -> str:
+        return "| " + " | ".join(c.replace("|", "\\|") for c in cells) + " |"
+
+    return "\n".join([line(header), "|" + "---|" * len(header)] + [line(r) for r in rows])
 
 
 class _HTMLTable(HTMLParser):
@@ -416,24 +428,49 @@ class _HTMLTable(HTMLParser):
         self._cell: Optional[List[str]] = None
         self._span = (1, 1)
         self._next_row = 0
+        self._nested = 0   # độ sâu bảng lồng trong ô: chữ của nó thuộc về ô đang đọc
 
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
-        if tag == "tr":
+        if tag == "table" and self._cell is not None:
+            self._nested += 1
+        if self._nested:
+            self._cell.append(" ")
+        elif tag == "tr":
+            self._end_row()
             self._row = []
-        elif tag in ("td", "th") and self._row is not None:
+        elif tag in ("td", "th"):
+            self._end_cell()
+            if self._row is None:
+                self._row = []
             self._cell = []
             self._span = (_span(a.get("rowspan")), _span(a.get("colspan")))
         elif tag == "br" and self._cell is not None:
             self._cell.append(" ")
 
     def handle_endtag(self, tag):
-        if tag in ("td", "th") and self._cell is not None and self._row is not None:
+        if self._nested:
+            self._nested -= tag == "table"
+        elif tag in ("td", "th"):
+            self._end_cell()
+        elif tag in ("tr", "table"):
+            self._end_row()
+
+    def close(self):
+        super().close()
+        self._end_row()   # kết quả VLM bị cắt giữa hàng: vẫn giữ phần đã đọc
+
+    def _end_cell(self) -> None:
+        if self._cell is not None and self._row is not None:
             self._row.append((" ".join("".join(self._cell).split()), *self._span))
-            self._cell = None
-        elif tag == "tr" and self._row is not None:
+        self._cell = None
+        self._nested = 0
+
+    def _end_row(self) -> None:
+        self._end_cell()
+        if self._row is not None:
             self._place(self._row)
-            self._row = None
+        self._row = None
 
     def handle_data(self, data):
         if self._cell is not None:
@@ -473,6 +510,7 @@ def table_rows(text: str) -> Tuple[List[str], List[List[str]]]:
     if text.lstrip().lower().startswith("<table"):
         parser = _HTMLTable()
         parser.feed(text)
+        parser.close()
         grid = [[c or "" for c in row] for row in parser.grid if row]
         return (grid[0], grid[1:]) if grid else ([], [])
     lines = [ln for ln in text.splitlines() if ln.strip().startswith("|")]
@@ -511,8 +549,4 @@ def split_table(text: str, rows_per_chunk: int) -> List[str]:
     header, rows = table_rows(text)
     if not header or len(rows) <= rows_per_chunk:
         return [text]
-    head = "| " + " | ".join(header) + " |\n|" + "---|" * len(header)
-    return [
-        head + "\n" + "\n".join("| " + " | ".join(r) + " |" for r in rows[i:i + rows_per_chunk])
-        for i in range(0, len(rows), rows_per_chunk)
-    ]
+    return [_md_table(header, rows[i:i + rows_per_chunk]) for i in range(0, len(rows), rows_per_chunk)]

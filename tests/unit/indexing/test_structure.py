@@ -113,3 +113,43 @@ def test_broken_span_from_vlm_does_not_crash_table_parsing():
             '<tr><td rowspan="abc">Bơm</td><td rowspan="99999">2</td></tr></table>')
     head, rows = table_rows(html)
     assert head == ["Mục", "Giá trị"] and rows[0] == ["Bơm", "2"]
+
+
+def _page_lines(*pages):
+    from src.indexing.structure import Line
+    return [Line(t, n) for n, text in enumerate(pages, 1) for t in text.splitlines()]
+
+
+def test_html_table_continued_as_markdown_on_next_page_keeps_all_rows():
+    from src.indexing.structure import build_blocks, flatten_table, split_table
+    html = "<table>\n<tr><th>STT</th><th>Tên</th><th>Mã</th></tr>\n<tr><td>1</td><td>Ga A|B</td><td>QT-001</td></tr>\n</table>"
+    md = "| 2 | Quy trình hai | QT-002 |\n|---|---|---|\n| 3 | Quy trình ba | QT-003 |"
+    blocks = build_blocks(_page_lines(html, md))
+    assert len(blocks) == 1 and (blocks[0].page_from, blocks[0].page_to) == (1, 2)
+    assert flatten_table(blocks[0].text).splitlines() == [
+        "STT: 1; Tên: Ga A|B; Mã: QT-001",
+        "STT: 2; Tên: Quy trình hai; Mã: QT-002",
+        "STT: 3; Tên: Quy trình ba; Mã: QT-003",
+    ]
+    pieces = split_table(blocks[0].text, 1)
+    assert len(pieces) == 3 and "QT-003" in pieces[2]
+    assert flatten_table(pieces[0]) == "STT: 1; Tên: Ga A|B; Mã: QT-001"
+
+
+def test_unclosed_html_table_ends_at_page_end_and_keeps_truncated_row():
+    from src.indexing.structure import build_blocks, flatten_table
+    blocks = build_blocks(_page_lines(
+        "<table>\n<tr><th>STT</th><th>Tên</th></tr>\n<tr><td>1</td><td>Bị cắt",
+        "Đoạn văn trang sau.\n<table>\n<tr><th>A</th></tr>\n<tr><td>b</td></tr>\n</table>",
+    ))
+    assert [b.kind for b in blocks] == ["table", "text", "table"]
+    assert flatten_table(blocks[0].text) == "STT: 1; Tên: Bị cắt"
+
+
+def test_nested_html_table_text_stays_in_outer_cell():
+    from src.indexing.structure import build_blocks, table_rows
+    blocks = build_blocks(_page_lines(
+        "<table>\n<tr><th>Cổng</th><th>Bảng</th></tr>\n<tr><td>AND</td><td>\n<table>\n<tr><td>0</td><td>1</td></tr>\n</table>\n</td></tr>\n"
+        "<tr><td>OR</td><td>x</td></tr>\n</table>"))
+    assert len(blocks) == 1
+    assert table_rows(blocks[0].text)[1] == [["AND", "0 1"], ["OR", "x"]]
