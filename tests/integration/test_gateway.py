@@ -384,3 +384,15 @@ def test_refuses_to_start_on_network_without_api_key(monkeypatch):
     with pytest.raises(SystemExit) as e:
         server.main()
     assert e.value.code == 2
+
+
+def test_history_keeps_source_names_and_pages_without_links():
+    from src.gateway.server import prior_documents
+    answer = ("Có báo cáo về AI [1].\n\n**Nguồn:**\n- [1] [752/BC\\-SXD – Bao cao \\(1\\).pdf, trang 3–4]"
+              "(http://x/tai-lieu/abc123/Bao%20cao.pdf?u=a&e=1&k=bimat#page=3)\n- [2] Khac.pdf, trang 7")
+    turns = [Turn("user", "có báo cáo AI không"), Turn("assistant", answer), Turn("user", "ở trang bao nhiêu")]
+    text = history_text(turns)
+    assert "nguồn 1: 752/BC-SXD – Bao cao (1).pdf, trang 3–4; nguồn 2: Khac.pdf, trang 7" in text
+    assert "http" not in text and "bimat" not in text and "[1]" not in text
+    assert prior_documents(turns) == ["abc123"]
+    assert prior_documents(turns[:1]) == []

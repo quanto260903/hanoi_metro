@@ -90,7 +90,11 @@ LibreChat → [1] gateway, quyền → [2] hỏi lại từ lạ? ──có─�
 Câu ngoài phạm vi kho (thời tiết, kiến thức chung, giải trí…) KHÔNG bắt bằng danh sách từ khóa mà bằng bộ định tuyến
 theo nghĩa `src/retrieval/scope.py` (`ScopeRouter`, gọi trong `plan_ask` trước khi tìm): so vector bge-m3 câu hỏi hiện tại
 (không phải câu đã ghép) với câu mẫu `config/scope/trong_pham_vi.txt` / `ngoai_pham_vi.txt` → trả `OUT_OF_SCOPE_REPLY`,
-không tìm, không gọi LLM. Câu có số hiệu bỏ qua bước này; Ollama lỗi → coi là trong phạm vi. Câu lọt qua: quy tắc 5 của
+không tìm, không gọi LLM. Câu có số hiệu bỏ qua bước này; Ollama lỗi → coi là trong phạm vi. Câu nối tiếp ("ở trang bao
+nhiêu") và câu sát ngưỡng (`SCOPE_UNSURE_BAND`) không tin vector mà để LLM xét kèm lịch sử (`QUERY_PLANNER=auto`,
+`src/agent/planner.py`, cũng viết lại câu cho tự đủ nghĩa); LLM lỗi → câu nối tiếp được cho qua. Câu nối tiếp tìm thêm trong
+các văn bản câu trước đã trích (`prior_documents`, `_prior_first`, chỉ thu hẹp Filters của người hỏi). Đo 16/12 trên 316 câu:
+vector sai 21, kết hợp sai 1. Câu lọt qua: quy tắc 5 của
 `ANSWER_SYSTEM` bảo LLM đáp đúng câu từ chối đó. Gặp loại câu mới lọt → thêm câu mẫu, đo lại `python -m src.eval.scope_eval`
 (10/12: `SCOPE_MARGIN`=0,01 chặn nhầm 0/206 câu nội bộ, bắt 43/50 câu ngoài lề). Lượt nhận câu đáp cố định không được ghép
 làm "câu hỏi trước" (`_real_turns`).

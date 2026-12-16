@@ -158,7 +158,7 @@ class Runtime:
     def planner(self):
         """Bộ phân tích câu hỏi bằng LLM (QUERY_PLANNER, src/agent/planner.py); None khi tắt."""
         a = self.settings.agent
-        if not a.query_planner:
+        if not (a.query_planner or a.query_planner_auto):
             return None
         from src.agent.llm import create_chat_model
         from src.agent.planner import QueryPlanner
@@ -177,7 +177,7 @@ class Runtime:
         folder = r.scope_dir if r.scope_dir.is_absolute() else self.settings.project_root / r.scope_dir
         embedder = self.vector.embedder
         return ScopeRouter.from_dir(folder, lambda texts: embedder.encode(texts)[0], self.vector.query_vector,
-                                    margin=r.scope_margin, cache=r.scope_cache, model=self.settings.embedding.model_name)
+                                    margin=r.scope_margin, unsure_band=r.scope_unsure_band, cache=r.scope_cache, model=self.settings.embedding.model_name)
 
     @cached_property
     def indexer(self):

@@ -256,6 +256,10 @@ class RetrievalConfig(BaseModel):
         description="Câu hỏi ngoài phạm vi khi điểm giống câu ngoài lề vượt điểm giống câu nội bộ ít nhất mức này "
                     "(đo: python -m src.eval.scope_eval)"
     )
+    scope_unsure_band: float = Field(
+        default_factory=lambda: float(os.getenv("SCOPE_UNSURE_BAND", "0.05")),
+        description="Điểm cách ngưỡng SCOPE_MARGIN không quá mức này là chưa chắc: để LLM (QUERY_PLANNER) quyết định phạm vi"
+    )
     scope_cache: Path = Field(
         default_factory=lambda: Path(os.getenv("SCOPE_CACHE_PATH", "data/scope/vectors.npz")),
         description="Cache vector câu mẫu phạm vi (tự tính lại khi sửa câu mẫu hoặc đổi mô hình embedding)"
@@ -399,9 +403,14 @@ class AgentConfig(BaseModel):
                     "off = mọi câu đi tra cứu như trước"
     )
     query_planner: bool = Field(
-        default_factory=lambda: os.getenv("QUERY_PLANNER", "off").strip().lower() in ("1", "on", "true", "bat"),
-        description="Hỏi đáp: LLM phân tích câu hỏi trước khi tìm (src/agent/planner.py) – tách câu gộp nhiều ý thành các "
-                    "truy vấn tìm riêng, viết lại câu nối tiếp cho tự đủ nghĩa; thêm một lượt gọi LLM mỗi câu. off = như cũ"
+        default_factory=lambda: os.getenv("QUERY_PLANNER", "auto").strip().lower() in ("1", "on", "true", "bat"),
+        description="Hỏi đáp: LLM phân tích MỌI câu hỏi trước khi tìm (src/agent/planner.py) – tách câu gộp nhiều ý thành các "
+                    "truy vấn tìm riêng, viết lại câu nối tiếp cho tự đủ nghĩa; thêm một lượt gọi LLM mỗi câu"
+    )
+    query_planner_auto: bool = Field(
+        default_factory=lambda: os.getenv("QUERY_PLANNER", "auto").strip().lower() == "auto",
+        description="QUERY_PLANNER=auto (mặc định): chỉ gọi LLM phân tích khi bộ định tuyến phạm vi không đủ căn cứ – câu nối "
+                    "tiếp, hoặc câu có điểm sát ranh giới (SCOPE_UNSURE_BAND). off = không gọi lượt nào"
     )
     query_planner_max: int = Field(
         default_factory=lambda: int(os.getenv("QUERY_PLANNER_MAX", "4")),

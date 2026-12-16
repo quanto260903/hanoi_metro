@@ -100,7 +100,8 @@ class QueryPlanner:
             return None
         queries = list(dict.fromkeys(" ".join(str(x).split())[:400] for x in items if isinstance(x, str) and x.strip()))
         if not queries:
-            return None
+            # câu ngoài lề: LLM thường để trống truy_van vì không có gì để tìm – vẫn là đánh giá dùng được
+            return QueryPlan([question], in_scope=False) if data.get("pham_vi") is False else None
         notes: List[str] = []
         if len(queries) > self.max_queries:
             notes.append(f"Câu hỏi có nhiều hơn {self.max_queries} ý; chỉ tìm {self.max_queries} ý đầu – hãy hỏi tiếp các ý còn lại.")

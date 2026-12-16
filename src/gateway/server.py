@@ -145,12 +145,44 @@ def _real_turns(turns: List[Turn]) -> List[Turn]:
     return kept
 
 
-def history_text(turns: List[Turn], max_chars: int = 1500) -> str:
-    """Hai lượt gần nhất trước câu hỏi hiện tại (bỏ phần danh sách nguồn và lượt xã giao) để LLM hiểu câu hỏi nối tiếp."""
+_SOURCES_MARK = "**Nguồn:**"
+_RX_SOURCE_LINE = re.compile(r"^- \[(\d+)\] (.+)$", re.M)
+_RX_LINKED_DOC = re.compile(r"/tai-lieu/([^/\s)]+)/")
+
+
+def _last_answer(turns: List[Turn]) -> str:
+    """Câu trả lời ngay trước câu hỏi hiện tại (bỏ lượt xã giao); "" nếu không có."""
+    previous = _real_turns(turns[:-1])
+    return previous[-1].text if previous and previous[-1].role == "assistant" else ""
+
+
+def prior_documents(turns: List[Turn]) -> List[str]:
+    """doc_id các văn bản câu trả lời trước đã trích, đọc từ liên kết trong khối Nguồn (không có liên kết → rỗng)."""
+    _, mark, block = _last_answer(turns).partition(_SOURCES_MARK)
+    return list(dict.fromkeys(_RX_LINKED_DOC.findall(block))) if mark else []
+
+
+def _sources_text(block: str, max_chars: int = 700) -> str:
+    """Khối Nguồn → một dòng "nguồn 1: <tên>, trang 3; …", bỏ liên kết (có chữ ký, dài)."""
+    items = [f"nguồn {n}: " + re.sub(r"\[((?:\\.|[^\]\\])*)\]\([^)\s]*\)", r"\1", text).replace("\\", "").strip()
+             for n, text in _RX_SOURCE_LINE.findall(block)]
+    return "; ".join(items)[:max_chars]
+
+
+def history_text(turns: List[Turn], max_chars: int = 2300) -> str:
+    """Hai lượt gần nhất trước câu hỏi hiện tại (bỏ lượt xã giao) để LLM hiểu câu hỏi nối tiếp. Câu trả lời gần nhất giữ tên
+    và số trang của nguồn ("ở trang bao nhiêu?"); [n] viết thành "(nguồn n)" để LLM không chép số trích dẫn cũ sang câu mới."""
+    recent = (_real_turns(turns[:-1]) + turns[-1:])[-5:-1]
     lines = []
-    for t in (_real_turns(turns[:-1]) + turns[-1:])[-5:-1]:
-        body = t.text.split("**Nguồn:**")[0].strip()
-        lines.append(f"{'Người dùng' if t.role == 'user' else 'Trợ lý'}: {body[:600]}")
+    for i, t in enumerate(recent):
+        body, _, block = t.text.partition(_SOURCES_MARK)
+        if t.role == "user":
+            lines.append(f"Người dùng: {body.strip()[:600]}")
+            continue
+        lines.append("Trợ lý: " + re.sub(r"\[(\d+)\]", r"(nguồn \1)", body.strip())[:600])
+        sources = _sources_text(block) if i == len(recent) - 1 else ""
+        if sources:
+            lines.append(f"Nguồn của câu trả lời trên: {sources}")
     return "\n".join(lines)[-max_chars:]
 
 
@@ -287,7 +319,8 @@ def _dispatch(assistant: DocumentAssistant, model: str, feature: str, turns: Lis
             return routed
     if model == "hanoi-metro-hoi-dap" and assistant.agent_ready and needs_agent(text):
         return _agent(assistant, turns, filters, user)
-    return assistant.plan_ask(text, filters, history=history_text(turns), search_query=search_query_for(turns))
+    return assistant.plan_ask(text, filters, history=history_text(turns), search_query=search_query_for(turns),
+                              prior_docs=prior_documents(turns))
 
 
 def _revision(assistant: DocumentAssistant, model: str, turns: List[Turn], filters: Optional[Filters],

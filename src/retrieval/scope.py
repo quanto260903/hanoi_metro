@@ -47,7 +47,7 @@ def _unit(rows: Sequence[Sequence[float]]) -> np.ndarray:
 class ScopeRouter:
     def __init__(self, encode_many: Callable[[List[str]], List[List[float]]],
                  encode_one: Callable[[str], Sequence[float]], inside: Sequence[str], outside: Sequence[str],
-                 margin: float = 0.03, k: int = 3, cache: Optional[Path] = None, model: str = ""):
+                 margin: float = 0.03, k: int = 3, cache: Optional[Path] = None, model: str = "", unsure_band: float = 0.05):
         """encode_many: mã hóa câu mẫu (một lần, lưu cache); encode_one: mã hóa câu hỏi – truyền hàm có cache của nhánh
         vector để câu hỏi chỉ mã hóa một lần cho cả định tuyến lẫn tìm kiếm. model: tên mô hình, vào khóa cache."""
         if not inside or not outside:
@@ -57,6 +57,7 @@ class ScopeRouter:
         self.inside_texts = list(inside)
         self.outside_texts = list(outside)
         self.margin = margin
+        self.unsure_band = unsure_band
         self.k = k
         self.cache = cache
         self.model = model
@@ -100,6 +101,14 @@ class ScopeRouter:
         q = _unit([self.encode_one(text)])[0]
         s_in, s_out = self._score(q, self._inside), self._score(q, self._outside)
         return Verdict(inside=s_out - s_in < self.margin, score_in=s_in, score_out=s_out)
+
+    def unsure(self, text: str) -> bool:
+        """Điểm sát ngưỡng: nên để LLM quyết định. Lỗi mã hóa → False (inside() coi là trong phạm vi như cũ)."""
+        try:
+            v = self.judge(text)
+        except Exception:
+            return False
+        return abs(v.score_out - v.score_in - self.margin) <= self.unsure_band
 
     def inside(self, text: str) -> bool:
         try:

@@ -10,8 +10,9 @@ Danh sách nguồn do mã chương trình ghép từ số [n] mà LLM trích, n�
 
 import logging
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
+from itertools import zip_longest
 from typing import Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
 from src.agent import prompts
@@ -508,7 +509,8 @@ class DocumentAssistant:
 
     # ------------------------------------------------------------------ hỏi đáp
     def plan_ask(self, question: str, filters: Optional[Filters] = None, history: str = "",
-                 search_query: Optional[str] = None) -> "Plan":
+                 search_query: Optional[str] = None, prior_docs: Sequence[str] = ()) -> "Plan":
+        """prior_docs: văn bản câu trả lời trước đã trích – câu nối tiếp ("ở trang bao nhiêu") tìm trong đó trước."""
         follow_up = question if search_query and search_query != question else ""
         task_q = self.task_query(search_query or question, follow_up)
         if task_q is not None:
@@ -517,19 +519,28 @@ class DocumentAssistant:
         if rel_q is not None:
             return self.plan_relations(rel_q, filters)
         # xét câu hiện tại, không xét câu đã ghép với câu trước: "thời tiết hôm nay thế nào" hỏi sau một câu tra cứu bị
-        # ghép thành câu nội bộ. Câu nối tiếp ngắn ("ai ký vậy") có câu mẫu trong phạm vi nên không bị chặn.
-        if self.scope is not None and not extract_codes(question) and not self.scope.inside(question):
+        # ghép thành câu nội bộ. Câu nối tiếp ("ở trang bao nhiêu") đứng riêng thì vector không đủ nghĩa, câu sát ranh giới
+        # thì điểm không đủ chắc: để LLM xét kèm lịch sử. LLM lỗi → câu nối tiếp cho qua, câu đơn theo vector.
+        # Nhiệm vụ / quan hệ đã xét ở trên bằng quy tắc, không cần LLM. Lỗi phân tích → None → tìm nguyên câu như cũ.
+        has_code = bool(extract_codes(question))
+        ask_llm = self.planner is not None and bool(
+            follow_up or (self.scope is not None and not has_code and self.scope.unsure(question)))
+        planned = ask_llm or (self.planner is not None and not self.cfg.query_planner_auto)
+        if self.scope is not None and not has_code and not ask_llm and not self.scope.inside(question):
             return Plan(direct=prompts.OUT_OF_SCOPE_REPLY)
-        # nhiệm vụ / quan hệ / ngoài phạm vi theo nghĩa đã xét ở trên bằng quy tắc, không cần LLM; chỉ câu đi tìm đoạn văn
-        # mới qua bước phân tích. Lỗi phân tích → None → tìm nguyên câu như cũ.
-        qp = self.planner.plan(question, history) if self.planner is not None else None
+        qp = self.planner.plan(question, history) if planned else None
+        if self.scope is not None and not has_code and ask_llm:
+            if not (qp.in_scope if qp is not None else bool(follow_up) or self.scope.inside(question)):
+                return Plan(direct=prompts.OUT_OF_SCOPE_REPLY)
         if qp is not None:
-            if not qp.in_scope and self.cfg.query_planner_scope and not extract_codes(question):
+            if not qp.in_scope and self.cfg.query_planner_scope and not has_code:
                 return Plan(direct=prompts.OUT_OF_SCOPE_REPLY)
             if qp.split:
                 return self._plan_parts(question, qp, filters, history)
             search_query = qp.queries[0]
         res = self.engine.search(search_query or question, filters)
+        if follow_up and prior_docs:
+            self._prior_first(res, search_query or question, filters, prior_docs)
         notes = [f"Nhánh tìm kiếm '{b}' đang lỗi; kết quả chỉ từ nhánh còn lại." for b in res.degraded]
         if qp is not None:
             notes[:0] = qp.notes
@@ -541,13 +552,28 @@ class DocumentAssistant:
         if not res.evidence:
             return Plan(direct="Không tìm thấy tài liệu nội bộ nào liên quan đến câu hỏi.", notes=notes)
         context, sources = build_context(res.evidence, self.cfg.context_budget_tokens)
-        user = prompts.ANSWER_USER.format(context=context, question=question)
+        asked = f"{question} (ý đầy đủ: {qp.queries[0]})" if qp is not None and follow_up else question
+        user = prompts.ANSWER_USER.format(context=context, question=asked)
         if history:
             user = f"LỊCH SỬ HỘI THOẠI GẦN ĐÂY (chỉ để hiểu câu hỏi, không phải nguồn):\n{history}\n\n{user}"
         return Plan(
             system=prompts.ANSWER_SYSTEM.format(org=self.cfg.organization, out_of_scope=prompts.OUT_OF_SCOPE_REPLY), user=user, context=context,
             sources=sources, notes=notes, tail=lambda body, cited: "\n\n" + sources_block(cited, linker=self.linker) if cited else "",
         )
+
+    def _prior_first(self, res: SearchResult, query: str, filters: Optional[Filters], prior_docs: Sequence[str]) -> None:
+        """Xen kẽ đoạn của các văn bản vừa trích (đứng trước) với kết quả tìm toàn kho: "ở trang bao nhiêu" hỏi về chính văn
+        bản đó, còn "có cái nào khác không" vẫn cần văn bản mới. prior_docs lấy từ lịch sử do máy khách gửi nên chỉ dùng để
+        THU HẸP Filters của người hỏi: văn bản không được xem thì không tìm thấy."""
+        f = filters or Filters()
+        ids = [d for d in dict.fromkeys(prior_docs) if f.doc_ids is None or d in f.doc_ids]
+        if not ids:
+            return
+        prior = self.engine.search(query, replace(f, doc_ids=ids)).evidence
+        mixed = [ev for pair in zip_longest(prior, res.evidence) for ev in pair if ev is not None]
+        seen: set = set()
+        keep = max(len(prior), len(res.evidence))
+        res.evidence = [ev for ev in mixed if not (ev.chunk.chunk_id in seen or seen.add(ev.chunk.chunk_id))][:keep]
 
     def _plan_parts(self, question: str, qp: QueryPlan, filters: Optional[Filters], history: str) -> "Plan":
         """Câu hỏi gộp nhiều ý: tìm RIÊNG từng ý (mỗi ý một lượt bản đồ thực thể + tìm lai, cùng Filters quyền của người

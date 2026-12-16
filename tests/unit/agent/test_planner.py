@@ -7,6 +7,7 @@ from src.agent.planner import QueryPlanner
 from src.agent.prompts import OUT_OF_SCOPE_REPLY
 from src.config import AgentConfig
 from src.retrieval.engine import SearchEngine
+from src.store.base import AccessScope, Filters
 
 from conftest import ABBREV, FakeLLM
 
@@ -40,7 +41,9 @@ class SpyEngine(SearchEngine):
 def _assistant(store, llm, **cfg):
     engine = SpyEngine(store, [store], ABBREV)
     planner = QueryPlanner(llm, ORG, max_queries=cfg.pop("max_queries", 4))
-    return DocumentAssistant(engine, store, llm, AgentConfig(**cfg), planner=planner), engine
+    scope = cfg.pop("scope", None)
+    cfg.setdefault("query_planner_auto", False)      # phân tích mọi câu, trừ khi test nêu khác
+    return DocumentAssistant(engine, store, llm, AgentConfig(**cfg), planner=planner, scope=scope), engine
 
 
 # ---------------------------------------------------------------- đọc kết quả của LLM
@@ -56,6 +59,8 @@ def test_parse_rejects_broken_or_empty_output():
     assert p.parse('{"truy_van": "một chuỗi"}', GOP) is None
     assert p.parse('{"truy_van": ["  ", ""]}', GOP) is None
     assert p.parse('{"truy_van": [', GOP) is None
+    outside = p.parse('{"truy_van": [], "pham_vi": false}', "dạy tôi nấu phở")
+    assert outside.queries == ["dạy tôi nấu phở"] and not outside.in_scope
 
 
 def test_parse_rejects_plan_that_drops_or_changes_document_number():
@@ -159,3 +164,64 @@ def test_no_planner_keeps_old_single_search(indexed_store):
     llm = FakeLLM()
     DocumentAssistant(engine, indexed_store, llm, AgentConfig()).plan_ask(GOP)
     assert engine.queries == [GOP] and llm.calls == []
+
+
+# ---------------------------------------------------------------- QUERY_PLANNER=auto: chỉ gọi LLM khi vector không đủ chắc
+class FakeScope:
+    def __init__(self, inside: bool, unsure: bool = False):
+        self._inside, self._unsure = inside, unsure
+
+    def inside(self, text):
+        return self._inside
+
+    def unsure(self, text):
+        return self._unsure
+
+
+def _planner_calls(llm):
+    return [u for _, u in llm.calls if "CÂU HỎI HIỆN TẠI" in u]
+
+
+def test_auto_trusts_clear_vector_verdict_without_calling_llm(indexed_store):
+    llm = ScriptedLLM(_plan_json([Y1]))
+    a, engine = _assistant(indexed_store, llm, query_planner_auto=True, scope=FakeScope(True))
+    assert a.plan_ask(Y1).sources and engine.queries == [Y1]
+    a, engine = _assistant(indexed_store, llm, query_planner_auto=True, scope=FakeScope(False))
+    assert a.plan_ask("thời tiết hôm nay").direct == OUT_OF_SCOPE_REPLY and engine.queries == []
+    assert llm.calls == []
+
+
+def test_auto_follow_up_blocked_by_vector_is_judged_by_llm_with_history(indexed_store):
+    full = "Biên bản thiết bị hỏng tại DC Duy Tân nằm ở trang bao nhiêu?"
+    llm = ScriptedLLM(_plan_json([full]))
+    a, engine = _assistant(indexed_store, llm, query_planner_auto=True, scope=FakeScope(False))
+    plan = a.plan_ask("ở trang bao nhiêu", history=f"Người dùng: {Y1}", search_query=f"{Y1} ở trang bao nhiêu")
+    assert not plan.direct and engine.queries == [full] and full in plan.user
+    assert len(_planner_calls(llm)) == 1 and Y1 in _planner_calls(llm)[0]
+
+
+def test_auto_follow_up_outside_is_refused_and_llm_failure_lets_it_through(indexed_store):
+    q = "mai trời có mưa không"
+    a, engine = _assistant(indexed_store, ScriptedLLM(_plan_json([q], pham_vi=False)), query_planner_auto=True, scope=FakeScope(True))
+    assert a.plan_ask(q, search_query=f"{Y1} {q}").direct == OUT_OF_SCOPE_REPLY and engine.queries == []
+    a, engine = _assistant(indexed_store, ScriptedLLM("hỏng"), query_planner_auto=True, scope=FakeScope(False))
+    assert a.plan_ask("ngày nào", search_query=f"{Y1} ngày nào").direct != OUT_OF_SCOPE_REPLY
+    assert engine.queries == [f"{Y1} ngày nào"]
+
+
+def test_auto_borderline_question_falls_back_to_vector_when_llm_fails(indexed_store):
+    a, _ = _assistant(indexed_store, ScriptedLLM("hỏng"), query_planner_auto=True, scope=FakeScope(False, unsure=True))
+    assert a.plan_ask("mua xe máy hãng nào bền").direct == OUT_OF_SCOPE_REPLY
+
+
+def test_follow_up_searches_prior_documents_first_but_never_beyond_filters(indexed_store):
+    llm = ScriptedLLM(_plan_json(["Văn bản đó ở trang bao nhiêu?"]))
+    a, _ = _assistant(indexed_store, llm, query_planner_auto=True, scope=FakeScope(True))
+    doc = next(s.doc_id for s in a.plan_ask(Y1).sources if "Duy Tân" in s.source_file)
+    other = next(s.doc_id for s in a.plan_ask(Y2).sources if s.doc_id != doc)
+    ask = dict(search_query=f"{Y1} ở trang bao nhiêu", prior_docs=[doc])
+    assert a.plan_ask("ở trang bao nhiêu", **ask).sources[0].doc_id == doc
+    plan = a.plan_ask("ở trang bao nhiêu", Filters(doc_ids=[other]), **ask)
+    assert doc not in {s.doc_id for s in plan.sources}, "doc_id trong lịch sử không được mở rộng quyền xem"
+    hidden = a.plan_ask("ở trang bao nhiêu", Filters(access=AccessScope(phong=frozenset({"KHONG_CO"}))), **ask)
+    assert not hidden.sources
