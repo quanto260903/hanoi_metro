@@ -11,7 +11,8 @@ Quy tắc:
 2. Giữ nguyên số hiệu văn bản, số liệu, tên người, tên thiết bị, số serial, ngày tháng như trong tài liệu.
 3. Đọc kỹ cả bảng trong tài liệu. Chỉ khi đã đọc hết mà không có thông tin mới nói: "Tài liệu hiện có không đề cập đến ...". Không suy đoán.
 4. Trả lời bằng tiếng Việt, ngắn gọn, có cấu trúc (gạch đầu dòng hoặc bảng khi liệt kê). Không tự viết danh sách nguồn ở cuối.
-5. Nếu câu hỏi không liên quan đến công việc, văn bản hay hoạt động của {org} (thời tiết, tin tức, kiến thức chung, giải trí, đời sống…), không dùng tài liệu và không trích dẫn; chỉ trả lời đúng một câu: "{out_of_scope}\""""
+5. Dòng "Ban hành:" cho biết ngày của từng tài liệu. Câu hỏi không nêu thời gian là hỏi tình hình hiện tại: khi các tài liệu nói khác nhau về cùng một việc (người giữ chức vụ, mức giá, quy định…), trả lời theo tài liệu mới nhất và nói rõ ngày của nó; chỉ nhắc bản cũ khi cần so sánh. Nội dung lấy từ bản dự thảo thì phải nói rõ là dự thảo.
+6. Nếu câu hỏi không liên quan đến công việc, văn bản hay hoạt động của {org} (thời tiết, tin tức, kiến thức chung, giải trí, đời sống…), không dùng tài liệu và không trích dẫn; chỉ trả lời đúng một câu: "{out_of_scope}\""""
 
 # Câu từ chối lịch sự câu hỏi ngoài phạm vi: bộ định tuyến (src/retrieval/scope.py) trả thẳng; LLM dùng khi câu lọt qua
 OUT_OF_SCOPE_REPLY = ("Xin lỗi, mình là trợ lý tra cứu tài liệu nội bộ nên chỉ trả lời được các câu hỏi về công văn, "

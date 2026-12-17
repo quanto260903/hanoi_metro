@@ -78,7 +78,8 @@ class Runtime:
             reranker=self._reranker(),
             config=SearchConfig(rrf_k=r.rrf_k, branch_k=r.branch_k, max_per_doc=r.max_chunks_per_doc,
                                 final_k=r.final_k, parent_expand=r.parent_expand, weights=parse_weights(r.rrf_weights),
-                                map_global_slots=r.map_global_slots, map_interleave=r.map_interleave, period_prefer=r.period_prefer, keyword_when=r.keyword_when),
+                                map_global_slots=r.map_global_slots, map_interleave=r.map_interleave, period_prefer=r.period_prefer,
+                                recency_prefer=r.recency_prefer, keyword_when=r.keyword_when),
             entity_map=self.entity_map,
         )
 

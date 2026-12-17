@@ -94,7 +94,7 @@ không tìm, không gọi LLM. Câu có số hiệu bỏ qua bước này; Ollam
 nhiêu") và câu sát ngưỡng (`SCOPE_UNSURE_BAND`) không tin vector mà để LLM xét kèm lịch sử (`QUERY_PLANNER=auto`,
 `src/agent/planner.py`, cũng viết lại câu cho tự đủ nghĩa); LLM lỗi → câu nối tiếp được cho qua. Câu nối tiếp tìm thêm trong
 các văn bản câu trước đã trích (`prior_documents`, `_prior_first`, chỉ thu hẹp Filters của người hỏi). Đo 16/12 trên 316 câu:
-vector sai 21, kết hợp sai 1. Câu lọt qua: quy tắc 5 của
+vector sai 21, kết hợp sai 1. Câu lọt qua: quy tắc 6 của
 `ANSWER_SYSTEM` bảo LLM đáp đúng câu từ chối đó. Gặp loại câu mới lọt → thêm câu mẫu, đo lại `python -m src.eval.scope_eval`
 (10/12: `SCOPE_MARGIN`=0,01 chặn nhầm 0/206 câu nội bộ, bắt 43/50 câu ngoài lề). Lượt nhận câu đáp cố định không được ghép
 làm "câu hỏi trước" (`_real_turns`).
@@ -168,6 +168,10 @@ Câu hỏi "văn bản … về giao việc" (không có chữ "nhiệm vụ") v
   cũ → mới ở trường `sua_metadata`. Chạy lại `src.cli index` làm mất các sửa đổi này → phải chạy `bo-sung` sau đó. Chép sang
   Qdrant mất ~10 phút; đứt giữa chừng thì chạy lại. Loại mới: TLKT (tài liệu kỹ thuật), QTr, STAY, TCh, PL – thêm loại thì
   thêm vào `KNOWN_TYPES` (`query.py`), không thì bị liệt kê như công văn.
+- Câu không nêu thời gian (`ParsedQuery.timed` sai) → hiểu là hỏi hiện tại (`src/retrieval/recency.py`): trong kết quả cùng loại,
+  cùng chủ đề (trích yếu chung ≥75% từ) bản mới đứng trước (`RECENCY_PREFER=on`); ngữ cảnh có dòng "Ban hành:" và quy tắc 5 của
+  `ANSWER_SYSTEM`; nguồn được trích từ `OLD_SOURCE_YEARS` (2) năm trở lên thì kèm ghi chú "Nguồn đã cũ". Hạ bậc mọi văn bản cũ:
+  đã thử, không hơn. Đo bằng `data/eval/xep_hang/cu_moi.py` + `v7.py`. Văn bản chưa có ngày (39%) không được xét.
 - Câu liệt kê (`SearchEngine.listing`): chỉ khi từ liệt kê đi với loại văn bản ("liệt kê các nhà ga" → LLM). Lọc cứng loại, kỳ,
   đơn vị ("của X" = X ban hành/chủ trì); chủ đề so với số hiệu, trích yếu, tên file rồi mới tới phần đầu nội dung. Luôn kèm
   ghi chú điều kiện đã áp dụng và số văn bản thiếu loại/ngày. Công văn gồm cả mã cơ quan trong `loai_vb` (SXD, VP…).
@@ -262,6 +266,15 @@ và phần file. `file_reply` chạy **trước** `build_plan`. Nếu nó trả 
     LibreChat **không gửi lại** file của tin nhắn cũ: lượt sau chỉ có chữ, file lấy từ `UploadStore`.
     Luồng 1 PDF/DOCX (`ReviewFlow`) chưa thử trên giao diện thật;
   - chưa có bộ dữ liệu thật để đo (bước 4 của lộ trình trong tài liệu thiết kế).
+
+## Góp ý của người dùng thử (17/12/2026)
+
+- Dưới câu trả lời mới nhất, LibreChat hỏi "có đúng ý bạn không?", chưa đúng thì hỏi câu trả lời mong muốn (≤1000 ký tự). Lưu vào
+  trường `feedback` có sẵn của tin nhắn trong MongoDB. Bật/tắt và sửa chữ: `interface.feedbackPrompt` trong `librechat.yaml`.
+- Cần ảnh LibreChat tự dựng `hanoi-metro-librechat:gop-y`: mã ở nhánh `gop-y-thu-nghiem` của repo LibreChat (worktree
+  `D:\LibreChat\gop-y`, từ 4700c44eb = bản máy chủ), `D:\LibreChat\gop-y-anh\Dockerfile` chép 3 thư mục dist lên ảnh gốc. Cài gói
+  bằng `npx npm@11.13.0 ci`. Nâng LibreChat thì phải dựng lại ảnh này; ảnh gốc gặp `feedbackPrompt` chỉ bỏ qua, không hỏi nữa.
+- Xuất CSV: `python -m src.eval.feedback_export [--tu YYYY-MM-DD] [--kem-nguoi]` → `data/gop_y/`. Chỉ đọc tin nhắn đã được góp ý.
 
 ## Đo thử (`src/eval/`, kết quả trong `data/eval/` và mục "Kết quả đo thử" của tài liệu thiết kế)
 

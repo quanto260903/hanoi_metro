@@ -59,7 +59,13 @@ class ParsedQuery:
     # khoảng thời gian nêu trong câu ("tháng 8/2026", "quý III", "01–20/3/2026"): src.text.period.Period
     periods: List[Any] = field(default_factory=list)
 
+    @property
+    def timed(self) -> bool:
+        """Câu đã chỉ rõ thời gian, một văn bản cụ thể, hoặc hỏi chuyện trước đây: không suy ra là hỏi tình hình hiện tại."""
+        return bool(self.codes or self.years or self.periods or _RX_PAST.search(fold(self.text)))
 
+
+_RX_PAST = re.compile(r"\b(?:truoc day|truoc kia|khi do|luc do|ban cu|lich su|giai doan)\b")
 Ranked = List[Tuple[str, int]]
 
 # Nguồn của một giá trị metadata bổ sung. Phân quyền chỉ dùng giá trị NGUON_DUYET; NGUON_AI chỉ để hiển thị.

@@ -227,6 +227,10 @@ class RetrievalConfig(BaseModel):
         default_factory=lambda: os.getenv("PERIOD_PREFER", "on").strip().lower() not in ("off", "0", "false"),
         description="Câu nêu kỳ (tháng, quý, khoảng ngày): xen kẽ kết quả trong văn bản của đúng kỳ đó với kết quả toàn kho"
     )
+    recency_prefer: bool = Field(
+        default_factory=lambda: os.getenv("RECENCY_PREFER", "on").strip().lower() not in ("off", "0", "false"),
+        description="Câu không nêu thời gian: trong các kết quả cùng loại, cùng chủ đề, văn bản mới đứng trước văn bản cũ"
+    )
     map_global_slots: int = Field(
         default_factory=lambda: int(os.getenv("MAP_GLOBAL_SLOTS", "1")),
         description="Khi bản đồ thu hẹp phạm vi: số kết quả (trong SEARCH_FINAL_K) luôn lấy từ toàn kho; 0 = như cũ"
@@ -347,6 +351,10 @@ class AgentConfig(BaseModel):
     doc_link_ttl_hours: float = Field(
         default_factory=lambda: float(os.getenv("DOC_LINK_TTL_HOURS", "24")),
         description="Khi bật phân quyền: liên kết mở file gắn với người dùng và hết hạn sau số giờ này (0 = không hết hạn)"
+    )
+    old_source_years: float = Field(
+        default_factory=lambda: float(os.getenv("OLD_SOURCE_YEARS", "2")),
+        description="Câu không nêu thời gian mà nguồn được trích ban hành từ số năm này trở lên: kèm ghi chú nguồn đã cũ (0 = tắt)"
     )
     low_read_ratio: float = Field(
         default_factory=lambda: float(os.getenv("ENRICH_LOW_READ_RATIO", "0.8")),

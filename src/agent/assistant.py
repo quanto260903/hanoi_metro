@@ -27,6 +27,7 @@ from src.config import AgentConfig
 from src.indexing.enrich import document_warnings
 from src.indexing.models import Chunk, DocRecord
 from src.retrieval.engine import Evidence, SearchEngine, SearchResult
+from src.retrieval.recency import old_source_notes
 from src.retrieval.scope import ScopeRouter
 from src.store.base import DocumentStore, Filters, access_allows
 from src.text.codes import extract_codes, normalize_code
@@ -119,7 +120,7 @@ def build_context(evidence: Sequence[Evidence], budget_tokens: int, start: int =
                          anchor=ev.pages)
             by_doc[ev.doc.doc_id] = (src, set(span))
             sources.append(src)
-        parts.append(f"[{src.n}] {ev.citation}\n{ev.chunk.context}\n{body}")
+        parts.append(f"[{src.n}] {ev.citation}\nBan hành: {_fmt_date(ev.doc.ngay_ban_hanh or '') or 'không rõ ngày'}\n{ev.chunk.context}\n{body}")
         used += cost
     return "\n\n---\n\n".join(parts), sources
 
@@ -499,8 +500,14 @@ class DocumentAssistant:
         cited = cited_sources(body, plan.sources) if plan.sources else []
         used = [s.doc_id for s in cited + plan.fixed_sources] + ([plan.document.doc_id] if plan.document else [])
         notes += document_warnings(self.store, used, self.cfg.low_read_ratio)
+        if plan.flag_old:
+            notes += self._old_notes([s.doc_id for s in cited])
         tail = plan.tail(body, cited) if plan.tail else ""
         return Answer(f"{plan.head}{body}{tail}", cited, notes, plan.document)
+
+    def _old_notes(self, doc_ids: Sequence[str]) -> List[str]:
+        docs = self.store.get_documents(list(dict.fromkeys(doc_ids))) if doc_ids else {}
+        return old_source_notes([docs[d] for d in dict.fromkeys(doc_ids) if d in docs], self.cfg.old_source_years)
 
     def _check_outbound(self, doc_ids: Sequence[str]) -> None:
         """Kiểm tra lại danh sách chặn tài liệu mật ngay trước khi nội dung rời máy chủ nội bộ."""
@@ -559,6 +566,7 @@ class DocumentAssistant:
         return Plan(
             system=prompts.ANSWER_SYSTEM.format(org=self.cfg.organization, out_of_scope=prompts.OUT_OF_SCOPE_REPLY), user=user, context=context,
             sources=sources, notes=notes, tail=lambda body, cited: "\n\n" + sources_block(cited, linker=self.linker) if cited else "",
+            flag_old=not res.query.timed,
         )
 
     def _prior_first(self, res: SearchResult, query: str, filters: Optional[Filters], prior_docs: Sequence[str]) -> None:
@@ -611,6 +619,7 @@ class DocumentAssistant:
         return Plan(
             system=prompts.ANSWER_SYSTEM.format(org=self.cfg.organization, out_of_scope=prompts.OUT_OF_SCOPE_REPLY), user=user, context=context,
             sources=sources, notes=notes, tail=lambda body, cited: "\n\n" + sources_block(cited, linker=self.linker) if cited else "",
+            flag_old=not any(res.query.timed for res in results),
         )
 
     # ------------------------------------------------------------------ vòng lặp agent (src/agent/loop.py)
@@ -625,12 +634,14 @@ class DocumentAssistant:
         from src.agent.loop import AgentRun
         from src.agent.tools import Toolbox
         used: List[str] = []
+        timed = self.engine.parse(question).timed
         guard = self.outbound_guard if getattr(self.llm, "external", False) else None
         box = Toolbox(self, filters, web=self.web, user=user, outbound=guard, doc_ids=used,
                       result_tokens=max(500, self.cfg.context_budget_tokens // 2))
         run = AgentRun(self.llm, box, question, self.cfg.organization, history=history, max_steps=self.cfg.agent_max_steps,
                        temperature=self.cfg.temperature, outbound=guard, linker=self.linker,
-                       finish_notes=lambda ids: document_warnings(self.store, ids, self.cfg.low_read_ratio))
+                       finish_notes=lambda ids: document_warnings(self.store, ids, self.cfg.low_read_ratio)
+                       + ([] if timed else self._old_notes(ids)))
         return Plan(runner=run.stream, extra_doc_ids=used, usage=run.usage)
 
     def ask(self, question: str, filters: Optional[Filters] = None) -> Answer:
@@ -871,6 +882,7 @@ class Plan:
     extra_doc_ids: List[str] = field(default_factory=list)
     fixed_sources: List[Source] = field(default_factory=list)
     draft: Optional["DraftForm"] = None                # bản soạn thảo: thông tin thể thức để xuất .docx
+    flag_old: bool = False                             # câu hỏi không nêu thời gian: ghi chú khi nguồn được trích đã cũ
     # vòng lặp agent: tự sinh toàn bộ nội dung (gọi LLM nhiều lượt); extra_doc_ids được điền dần trong lúc chạy
     runner: Optional[Callable[[], Iterator[str]]] = None
     usage: Dict[str, float] = field(default_factory=dict)  # agent: số lượt gọi LLM, token, công cụ, thời gian (điền khi chạy)

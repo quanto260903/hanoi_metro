@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Tuple, Union
 
 from src.indexing.models import Chunk, DocRecord, ParentSection
 from src.retrieval.query import LOAI_NAMES, keyword_groups, listing_keywords, parse_query, type_codes
+from src.retrieval.recency import newest_first
 from src.store.base import DocumentStore, Filters, ParsedQuery, Ranked, SearchBranch, access_allows
 from src.text.abbrev import AbbreviationDictionary
 from src.text.normalize import fold
@@ -45,6 +46,8 @@ class SearchConfig:
     map_interleave: bool = True
     # True: câu nêu kỳ ("tháng 8/2026", "quý III") → xen kẽ kết quả trong các văn bản CỦA kỳ đó (trường ky_van_ban) với toàn kho
     period_prefer: bool = True
+    # True: câu không nêu thời gian → trong các kết quả cùng loại, cùng chủ đề, bản mới đứng trước (src/retrieval/recency.py)
+    recency_prefer: bool = True
 
 
 @dataclass
@@ -310,6 +313,8 @@ class SearchEngine:
             degraded = list(dict.fromkeys(degraded + failed))
         if self.reranker:
             top = self._rerank(q, top)[:want]
+        if self.cfg.recency_prefer and not q.timed:
+            top = newest_first(top)
 
         parent_ids = [ev.chunk.parent_id for ev in top[: self.cfg.parent_expand]]
         parents = self.store.get_parents(list(dict.fromkeys(parent_ids)))
