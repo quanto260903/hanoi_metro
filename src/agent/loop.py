@@ -17,26 +17,32 @@ import json
 import logging
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Iterator, List, Optional, Sequence, Tuple
 
 from src.agent import prompts
 from src.agent.llm import ToolCall, ToolChatModel
-from src.agent.tools import Toolbox
+from src.agent.tools import PARALLEL_TOOLS, Toolbox
+from src.text.normalize import fold
 
 logger = logging.getLogger("hanoi_metro.loop")
 
 _RX_INTERNAL = re.compile(r"\[(\d+)\]")
 _RX_WEB = re.compile(r"\[W(\d+)\]")
+_RX_DEEP = re.compile(r"\b(?:tim ky|tra cuu ky|tim hieu ky|nghien cuu|tong hop (?:cac )?nguon|chi tiet day du|tim sau)\b")
 WEB_NOTE = ("Thông tin từ web chỉ để tham khảo: kiểm tra hiệu lực và nội dung chính thức của văn bản pháp luật trên "
             "cổng thông tin của cơ quan ban hành trước khi sử dụng.")
+WEB_NOTE_OPEN = ("Thông tin từ web chỉ để tham khảo: trước khi dùng chính thức, kiểm tra lại trên nguồn gốc (cơ quan ban "
+                 "hành, tổ chức tiêu chuẩn, nhà sản xuất).")
 
 
 def _progress(call: ToolCall) -> str:
     a = call.arguments
     text = {"search_internal": ("Tìm trong kho nội bộ", a.get("query")),
             "read_document": ("Đọc văn bản nội bộ", a.get("document")),
-            "web_search": ("Tìm trên web", a.get("query")),
-            "web_fetch": ("Đọc trang web", " ".join(x for x in (str(a.get("url") or ""),
+            "web_search": ("Tìm kỹ trên web" if str(a.get("muc_do") or "").lower() in ("ky", "kỹ") else "Tìm trên web",
+                           a.get("query")),
+            "web_fetch": ("Đọc kỹ trang web" if str(a.get("day_du")).lower() in ("true", "1") else "Đọc trang web", " ".join(x for x in (str(a.get("url") or ""),
                                                                   f"(tìm: {a['find']})" if a.get("find") else "",
                                                                   f"(từ trang {a['page']})" if a.get("page") else "") if x))
             }.get(call.name, ("Bước", call.name))
@@ -63,8 +69,19 @@ class AgentRun:
         self.outbound = outbound
         self.linker = linker
         self.finish_notes = finish_notes
-        web = prompts.AGENT_WEB_TOOLS if toolbox.web is not None else prompts.AGENT_NO_WEB
-        system = prompts.AGENT_SYSTEM.format(org=organization, web_tools=web, out_of_scope=prompts.OUT_OF_SCOPE_REPLY)
+        self.final = ""
+        self.turn_log: List[Tuple[float, float, int, int, int, List[str]]] = []   # (bắt đầu, giây, vào, đệm, ra, công cụ)
+        self._started = time.monotonic()
+        toolbox._t0 = self._started
+        if _RX_DEEP.search(fold(question)):      # người hỏi muốn tìm kỹ / nghiên cứu: ngân sách và đoạn trích lớn hơn
+            toolbox.deep_mode = True
+        open_web = toolbox.web is not None and getattr(toolbox.web, "reader", None) is not None
+        if open_web:          # tìm toàn web + con đọc trang: hướng dẫn kiểu trợ lý nghiên cứu (prompts.AGENT_SYSTEM_OPEN)
+            system = prompts.AGENT_SYSTEM_OPEN.format(org=organization, out_of_scope=prompts.OUT_OF_SCOPE_REPLY,
+                                                      today=time.strftime("%d/%m/%Y"))
+        else:
+            web = prompts.AGENT_WEB_TOOLS if toolbox.web is not None else prompts.AGENT_NO_WEB
+            system = prompts.AGENT_SYSTEM.format(org=organization, web_tools=web, out_of_scope=prompts.OUT_OF_SCOPE_REPLY)
         user = f"CÂU HỎI: {question}"
         if history:
             user = f"LỊCH SỬ HỘI THOẠI GẦN ĐÂY (chỉ để hiểu câu hỏi, không phải nguồn):\n{history}\n\n{user}"
@@ -72,17 +89,23 @@ class AgentRun:
         self.steps = 0
         # chi phí của lượt chạy (không có nội dung): số lần gọi LLM, token vào/ra, số lần gọi công cụ, thời gian
         self.usage = {"llm_calls": 0, "tokens_in": 0, "tokens_out": 0, "tool_calls": 0, "seconds": 0.0}
+        self.per_call: List[Tuple[int, int, int]] = []      # (token vào, token đệm, token ra) từng lượt gọi con chính
 
     def _chat(self, tools: Sequence[dict]):
         # nội dung văn bản nội bộ đã nằm trong self.messages: kiểm tra lại trước MỖI lần gửi ra LLM bên ngoài
         if self.outbound is not None and getattr(self.llm, "external", False) and self.tools.doc_ids:
             self.outbound(self.tools.doc_ids)
+        t = time.monotonic()
         turn = self.llm.chat(self.messages, tools, temperature=self.temperature)
         self.usage["llm_calls"] += 1
         used = getattr(self.llm, "last_usage", None)
+        cached = int(getattr(self.llm, "last_cached", 0) or 0) if used else 0
         if used:
             self.usage["tokens_in"] += used[0]
             self.usage["tokens_out"] += used[1]
+            self.per_call.append((used[0], cached, used[1]))
+        self.turn_log.append((round(t - self._started, 1), round(time.monotonic() - t, 1), used[0] if used else 0,
+                              cached, used[1] if used else 0, [_progress(c).strip("> \n") for c in turn.calls]))
         return turn
 
     def stream(self) -> Iterator[str]:
@@ -93,8 +116,45 @@ class AgentRun:
             u = self.usage
             u["tool_calls"] = self.steps
             u["seconds"] = round(time.monotonic() - started, 1)
-            logger.info(f"Agent: {u['llm_calls']} lượt gọi LLM, {u['tokens_in']} token vào, {u['tokens_out']} token ra, "
-                        f"{u['tool_calls']} lần gọi công cụ, {u['seconds']} s")
+            cached = sum(c for _, c, _ in self.per_call)
+            r = self.tools.reader_usage
+            if cached:
+                u["tokens_cached"] = cached
+            if r["pages"]:
+                u.update(reader_pages=r["pages"], reader_calls=r["llm_calls"], reader_tokens_in=r["tokens_in"],
+                         reader_tokens_out=r["tokens_out"], reader_quotes=r["quotes"], reader_unverified=r["unverified"])
+            steps = ", ".join(f"{i}" + (f"(đệm {c})" if c else "") for i, c, _ in self.per_call)
+            reader = (f"; con đọc: {r['pages']} trang, {r['llm_calls']} lượt, {r['tokens_in']} token vào, "
+                      f"{r['tokens_out']} token ra, {r['quotes']} trích dẫn ({r['unverified']} không khớp)"
+                      if r["pages"] else "")
+            logger.info(f"Agent: {u['llm_calls']} lượt gọi LLM, {u['tokens_in']} token vào (từng lượt: {steps}), "
+                        f"{u['tokens_out']} token ra, {u['tool_calls']} lần gọi công cụ{reader}, {u['seconds']} s")
+            web = self.tools.web
+            if web is not None and getattr(web, "debug_dir", None) is not None:
+                try:
+                    from src.agent.webdebug import write_report
+                    path = write_report(web.debug_dir, self.tools.user, self.question, u, self.turn_log,
+                                        self.tools.trace, self.final)
+                    logger.info(f"Nhật ký kiểm tra web: {path.name}")
+                except Exception as e:           # ghi nhật ký lỗi không được làm hỏng câu trả lời
+                    logger.warning(f"Không ghi được nhật ký kiểm tra web: {type(e).__name__}: {e}")
+
+    def _run_calls(self, calls: Sequence[ToolCall]) -> List[str]:
+        """Công cụ web (chỉ gọi mạng ra ngoài) chạy song song; công cụ nội bộ (SQLite, Qdrant) chạy lần lượt. Kết quả trả
+        đúng thứ tự lệnh gọi."""
+        out: List[Optional[str]] = [None] * len(calls)
+        web = self.tools.web
+        ok = web is not None and getattr(web.client, "parallel", False) is True
+        parallel = [i for i, c in enumerate(calls) if c.name in PARALLEL_TOOLS and ok]
+        if len(parallel) > 1:
+            with ThreadPoolExecutor(max_workers=min(6, len(parallel))) as pool:
+                futures = {i: pool.submit(self.tools.call, calls[i]) for i in parallel}
+                for i, fut in futures.items():
+                    out[i] = fut.result()
+        for i, call in enumerate(calls):
+            if out[i] is None:
+                out[i] = self.tools.call(call)
+        return [o or "" for o in out]
 
     def _stream(self) -> Iterator[str]:
         body = ""
@@ -107,18 +167,21 @@ class AgentRun:
             for call in turn.calls:
                 self.steps += 1
                 yield _progress(call)
-                self.messages.append({"role": "tool", "tool_call_id": call.id, "content": self.tools.call(call)})
+            for call, result in zip(turn.calls, self._run_calls(turn.calls)):
+                self.messages.append({"role": "tool", "tool_call_id": call.id, "content": result})
         else:
             self.messages.append({"role": "user", "content": prompts.AGENT_LAST_STEP})
             body = self._chat([]).content
         if self.steps:
             yield "\n"
-        yield self.finish(body)
+        self.final = self.finish(body)
+        yield self.final
 
     # ------------------------------------------------------------ hoàn thiện câu trả lời
     def finish(self, body: str) -> str:
         from src.agent.assistant import sources_block, unsupported_facts
         body = (body or "").strip() or "Chưa tổng hợp được câu trả lời từ các nguồn đã tra. Vui lòng hỏi lại cụ thể hơn."
+        body = normalize_citations(body)
         notes: List[str] = []
         internal = {s.n: s for s in self.tools.internal}
         web = {s.n: s for s in self.tools.web_sources}
@@ -128,13 +191,14 @@ class AgentRun:
         body, cited_web = _renumber_web(body, web)
         if unknown:
             notes.append("Cần kiểm tra – trích dẫn không có trong các nguồn đã tra: " + ", ".join(unknown))
-        facts = unsupported_facts(_RX_WEB.sub(" ", body), "\n".join(self.tools.context))
+        # ngày hôm nay có trong hướng dẫn của con chính (không phải số liệu tra được): không báo
+        facts = unsupported_facts(_RX_WEB.sub(" ", body), "\n".join(self.tools.context + [time.strftime("%d/%m/%Y")]))
         if facts:
             notes.append("Cần kiểm tra – số liệu/mã không thấy trong tài liệu nguồn: " + ", ".join(facts[:10]))
         if self.tools.blocked:
             notes.append(f"{self.tools.blocked} kết quả là tài liệu có dấu chỉ độ mật nên không được dùng.")
         if cited_web:
-            notes.append(WEB_NOTE)
+            notes.append(WEB_NOTE_OPEN if getattr(self.tools.web, "reader", None) is not None else WEB_NOTE)
         if self.finish_notes is not None:
             notes = self.finish_notes([s.doc_id for s in cited_in]) + notes
         parts = [body]
@@ -144,6 +208,19 @@ class AgentRun:
             parts.append("**Nguồn web:**\n" + "\n".join(f"- [W{n}] [{_md(s.title)}]({s.url})" for n, s in cited_web))
         text = "\n\n".join(parts)
         return text + ("\n\n" + "\n".join(f"> {n}" for n in notes) if notes else "")
+
+
+_RX_CITE_GROUP = re.compile(r"\[((?:W?\d+)(?:\s*[,;]\s*W?\d+)*)(?:\s*[,;:]\s*([^\[\]\n]{1,80}?))?\]")
+
+
+def normalize_citations(body: str) -> str:
+    """LLM hay viết "[W13, Điều 52 khoản 6]" hoặc "[W1, W2]" / "[1; 3]": tách về dạng chuẩn "[W13] (Điều 52 khoản 6)",
+    "[W1][W2]" để kiểm tra, đánh số lại và liệt kê nguồn đúng. Ngoặc vuông khác (không mở đầu bằng số nguồn) giữ nguyên."""
+    def fix(m: "re.Match") -> str:
+        refs = re.split(r"\s*[,;]\s*", m.group(1))
+        out = "".join(f"[{r}]" for r in refs)
+        return out + (f" ({m.group(2).strip()})" if m.group(2) else "")
+    return _RX_CITE_GROUP.sub(fix, body)
 
 
 def _renumber_web(body: str, web: dict) -> Tuple[str, List[Tuple[int, object]]]:

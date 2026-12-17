@@ -6,17 +6,24 @@ KHÔNG được quyết thì gắn sẵn khi dựng `Toolbox`:
 - `filters`: phạm vi xem của người hỏi. Mọi lần tìm / đọc văn bản nội bộ đều mang nó; LLM không có tham số nào để đổi.
 - `outbound`: kiểm tra danh sách chặn tài liệu mật trước khi nội dung một văn bản được trả cho LLM bên ngoài. Văn bản bị
   chặn được bỏ khỏi kết quả (kèm thông báo), thiếu cấu hình danh sách chặn thì dừng hẳn (fail-closed như luồng hỏi đáp).
-- web: câu tìm kiếm qua `QueryGuard`; chỉ đọc được trang đã xuất hiện trong kết quả tìm (LLM không tự ghép địa chỉ để đẩy
-  dữ liệu ra ngoài qua URL); mọi lần tra ghi `WebAuditLog`.
+- web: câu tìm kiếm qua `QueryGuard`; chỉ đọc được trang đã xuất hiện trong kết quả tìm hoặc là liên kết trên trang đã
+  đọc (LLM không tự ghép địa chỉ để đẩy dữ liệu ra ngoài qua URL); mọi lần tra ghi `WebAuditLog`.
+- đọc trang (WEB_READER=on): trang được giao cho con đọc riêng (src/agent/reader.py, context trống); con chính chỉ nhận bản
+  ghi chép ngắn có trích dẫn nguyên văn đã đối chiếu. `nguyen_van=true` = lấy đoạn chữ gốc như trước (find / page).
+- tìm kỹ (`muc_do="ky"`): tối đa WEB_DEEP_MAX lần mỗi câu hỏi, quá thì code tự hạ về tìm nhanh.
 
 Nguồn đánh số liên tục trong cả lượt: văn bản nội bộ [1], [2]… (một văn bản một số dù được tìm thấy nhiều lần), trang web
 [W1], [W2]…; mã chương trình ghép danh sách nguồn từ các số này nên luôn trỏ đúng file / địa chỉ.
 """
 
+import inspect
 import logging
 import re
+import threading
+import time
 import unicodedata
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from src.agent.llm import ToolCall
@@ -39,8 +46,27 @@ class WebTools:
     # đọc trang PDF scan (WEB_PDF_OCR): src.files.scan.ScanReader – VLM có sổ chi phí (đọc lại cùng file không tốn) hoặc
     # RapidOCR trên máy; None = báo là bản scan, không đọc
     ocr: Optional[object] = None
-    # WEB_SNIPPET_ONLY_DOMAINS: trang chặn chương trình tự động / tải nội dung bằng JavaScript → chỉ dùng đoạn trích
+    # WEB_SNIPPET_ONLY_DOMAINS: trang chặn chương trình tự động / tải nội dung bằng JavaScript → không tự tải; nhờ dịch
+    # vụ tìm kiếm trích nội dung (client.extract) nếu có, không thì chỉ dùng đoạn trích
     snippet_only: Sequence[str] = ()
+    reader: Optional[object] = None          # src.agent.reader.PageReader (WEB_READER=on); None = đưa đoạn chữ gốc như cũ
+    deep_max: int = 3                        # WEB_DEEP_MAX: số lần tìm kỹ tối đa mỗi câu hỏi
+    debug_dir: Optional[Path] = None         # WEB_DEBUG_LOG=on (chỉ bản test): mỗi câu hỏi ghi một file kiểm tra
+
+    @property
+    def can_highlight(self) -> bool:
+        return callable(getattr(self.client, "highlights", None))
+
+    @property
+    def can_extract(self) -> bool:
+        return callable(getattr(self.client, "extract", None))
+
+    @property
+    def can_deep(self) -> bool:
+        try:
+            return "deep" in inspect.signature(self.client.search).parameters
+        except (TypeError, ValueError):
+            return False
 
 
 @dataclass
@@ -78,6 +104,32 @@ WEB_TOOLS = [
          "page": {"type": "integer", "description": "PDF: trang bắt đầu đọc (tùy chọn)"}}, ["url"]),
 ]
 
+# bản đầy đủ (dịch vụ tìm kiếm có mức tìm kỹ + con đọc trang riêng)
+WEB_SEARCH_OPEN = _fn(
+    "web_search", "Tìm trên toàn bộ web (văn bản pháp luật, tiêu chuẩn trong nước và quốc tế, kỹ thuật, thiết bị, nhà sản "
+    "xuất, thị trường, tin tức…). Trả về tiêu đề, địa chỉ, ngày (nếu có) và các đoạn trích liên quan của mỗi trang. Nhiều "
+    "câu tìm độc lập: gọi cùng một lượt để chạy song song.",
+    {"query": {"type": "string", "description": "Câu tìm ngắn, đúng thuật ngữ (tiếng Việt hoặc tiếng Anh). KHÔNG chứa "
+                                                "thông tin nội bộ: số hiệu văn bản nội bộ, tên người, số liệu, gói thầu"},
+     "muc_do": {"type": "string", "enum": ["nhanh", "ky"],
+                "description": "nhanh (mặc định) | ky: kỹ hơn, mới hơn, đắt hơn – dùng khi tìm nhanh ra ít / lạc đề / cũ, "
+                               "hoặc thông tin khó tìm, rất mới, giá cả, nghiên cứu nhiều bước"}},
+    ["query"])
+WEB_FETCH_READER = _fn(
+    "web_fetch", "Đọc một trang (địa chỉ có trong kết quả web_search, hoặc liên kết / tệp đính kèm của trang đã đọc). "
+    "Mặc định trả về các ĐOẠN NGUYÊN VĂN liên quan tới muc_dich (nhanh, < 1 giây). day_du=true: trợ lý đọc cả trang và trả "
+    "bản ghi chép (tóm tắt, trích nguyên văn có vị trí) – chậm hơn, dùng khi đoạn liên quan chưa đủ hoặc cần cả mạch điều "
+    "khoản / bảng số. Đọc nhiều trang: gọi cùng một lượt để chạy song song.",
+    {"url": {"type": "string", "description": "Địa chỉ lấy nguyên từ kết quả trước"},
+     "muc_dich": {"type": "string", "description": "Cần tìm gì trong trang này, cụ thể và đủ mọi ý cần (vd 'khoảng cách "
+                                                  "cách điện tối thiểu cho thiết bị 1500 V DC; bảng giá trị; điều kiện ô nhiễm')"},
+     "day_du": {"type": "boolean", "description": "true = đọc cả trang (chậm hơn); mặc định false"},
+     "page": {"type": "integer", "description": "PDF: trang bắt đầu đọc (tùy chọn, đọc đầy đủ)"},
+     "nguyen_van": {"type": "boolean", "description": "true = lấy nguyên văn đoạn chữ gốc quanh từ khóa find (kiểm lại "
+                                                      "một điều khoản cụ thể)"},
+     "find": {"type": "string", "description": "Từ khóa cần lấy nguyên văn khi nguyen_van=true (vd 'Điều 12')"}},
+    ["url", "muc_dich"])
+
 
 BLOCKED_REPLY = ("Máy tìm kiếm bên ngoài đang tạm chặn máy chủ (CAPTCHA / quá nhiều yêu cầu), nên KHÔNG có kết quả – đây "
                  "không phải là không có văn bản. Không gọi web_search nữa trong lượt này; trả lời từ tài liệu nội bộ và "
@@ -99,12 +151,31 @@ class Toolbox:
     context: List[str] = field(default_factory=list)        # mọi nội dung đã đưa cho LLM: kiểm tra số liệu bịa
     _by_doc: Dict[str, object] = field(default_factory=dict)
     _hits: Dict[str, WebSource] = field(default_factory=dict)
-    _blocked: bool = False
-    _blocked: int = 0
+    _known: Dict[str, str] = field(default_factory=dict)    # liên kết trên trang đã đọc: địa chỉ → chữ của liên kết
+    _blocked: int = 0                                       # số tài liệu nội bộ bị chặn vì dấu mật
+    _web_blocked: bool = False                              # máy tìm kiếm đã chặn / hết hạn mức trong lượt này
+    _deep_used: int = 0
+    _reads: Dict[str, int] = field(default_factory=dict)    # số lần đọc mỗi địa chỉ trong câu hỏi này
+    _full: set = field(default_factory=set)                 # trang đã đọc đầy đủ (toàn văn / ghi chép cả trang)
+    _inflight: set = field(default_factory=set)             # trang đang đọc (chống đọc trùng khi chạy song song)
+    _raw_chars: int = 0                                     # chữ thô đã đưa thẳng cho con chính (so với RAW_TOTAL_MAX)
+    deep_mode: bool = False                                 # câu "tìm kỹ" / nghiên cứu: ngân sách và đoạn trích lớn hơn
+    _searches: int = 0
+    _pages: int = 0
+    trace: List[dict] = field(default_factory=list)         # nhật ký kiểm tra (WEB_DEBUG_LOG), chỉ khi bật
+    _t0: float = field(default_factory=time.monotonic)
+    _lock: threading.Lock = field(default_factory=threading.Lock)
+    # con đọc trang: số lần đọc, token vào/ra, số trích dẫn, số trích dẫn không khớp nguyên văn
+    reader_usage: Dict[str, int] = field(default_factory=lambda: {"pages": 0, "llm_calls": 0, "tokens_in": 0,
+                                                                  "tokens_out": 0, "quotes": 0, "unverified": 0})
 
     @property
     def specs(self) -> List[dict]:
-        return INTERNAL_TOOLS + (WEB_TOOLS if self.web is not None else [])
+        if self.web is None:
+            return INTERNAL_TOOLS
+        if self.web.reader is not None:
+            return INTERNAL_TOOLS + [WEB_SEARCH_OPEN, WEB_FETCH_READER]
+        return INTERNAL_TOOLS + WEB_TOOLS
 
     @property
     def blocked(self) -> int:
@@ -192,52 +263,216 @@ class Toolbox:
         return f"[{src.n}] {citation}\n{ans.text}{notes}"
 
     # ------------------------------------------------------------ web
-    def web_search(self, query: str = "") -> str:
+    # ------------------------------------------------------------ ngân sách mềm + nhật ký kiểm tra
+    def _budget(self) -> Tuple[int, int]:
+        """(số lần tìm, số lần đọc trang) nên dùng cho câu hỏi này: câu thường ít, câu tìm kỹ / nghiên cứu nhiều hơn."""
+        return BUDGET_DEEP if self.deep_mode else BUDGET_NORMAL
+
+    def _over(self, kind: str) -> str:
+        """'' = trong ngân sách; 'mem' = vượt (vẫn chạy, nhắc trả lời); 'cung' = vượt xa (không chạy)."""
+        used = self._searches if kind == "tim" else self._pages
+        soft = self._budget()[0 if kind == "tim" else 1]
+        if used > 2 * soft:
+            return "cung"
+        return "mem" if used > soft else ""
+
+    def _budget_note(self) -> str:
+        s, p = self._budget()
+        return (f"\n(Ngân sách câu hỏi này: đã tìm {self._searches}/{s} lần, đọc {self._pages}/{p} trang. Nếu đã đủ MỌI ý "
+                "người hỏi cần thì DỪNG và viết câu trả lời; còn thiếu ý cốt lõi thì chỉ đọc thêm nguồn sát nhất cho ý đó.)")
+
+    def _trace(self, **event) -> None:
+        if self.web is not None and self.web.debug_dir is not None:
+            event["t"] = round(time.monotonic() - self._t0, 1)
+            with self._lock:
+                self.trace.append(event)
+
+    def web_search(self, query: str = "", muc_do: str = "nhanh") -> str:
+        started = time.monotonic()
         try:
             q = self.web.guard.check(str(query))
         except QueryRejected as e:
             self.web.audit.write(self.user, "tim", " ".join(str(query).split())[:200], "tu_choi")
+            self._trace(kind="tim", query=str(query), status=f"tu_choi: {e}")
             return f"Câu tìm kiếm bị từ chối: {e}"
-        if self._blocked:                      # đã bị chặn trong lượt này: gửi thêm chỉ kéo dài thời gian bị khóa
+        if self._web_blocked:                  # đã bị chặn trong lượt này: gửi thêm chỉ kéo dài thời gian bị khóa
             self.web.audit.write(self.user, "tim", q, "bo_qua")
             return BLOCKED_REPLY
+        wants_deep = str(muc_do or "").strip().lower() in ("ky", "kỹ", "deep", "advanced")
+        if wants_deep:
+            self.deep_mode = True
+        with self._lock:
+            self._searches += 1
+        if self.web.reader is not None and self._over("tim") == "cung":
+            self._trace(kind="tim", query=q, status="vuot_ngan_sach")
+            return "Đã tìm quá nhiều lần cho câu hỏi này. Không tìm thêm: hãy trả lời bằng thông tin đã có, nói rõ phần còn thiếu."
+        deep, note = False, ""
+        if wants_deep and self.web.can_deep:
+            with self._lock:
+                deep = self._deep_used < self.web.deep_max
+                self._deep_used += deep
+            if not deep:
+                note = f"(Đã dùng hết {self.web.deep_max} lần tìm kỹ của câu hỏi này; lần này tìm nhanh.)\n\n"
         try:
-            hits = self.web.client.search(q)
+            hits = self.web.client.search(q, deep=True) if deep else self.web.client.search(q)
         except WebBlocked as e:
             logger.warning(f"Tìm web bị chặn: {e}")
             self.web.audit.write(self.user, "tim", q, "bi_chan")
-            self._blocked = True
+            self._web_blocked = True
+            self._trace(kind="tim", query=q, deep=deep, status=f"bi_chan: {e}")
             return BLOCKED_REPLY
         except WebUnavailable as e:
             logger.warning(f"Tìm web lỗi: {e}")
             self.web.audit.write(self.user, "tim", q, "loi")
+            self._trace(kind="tim", query=q, deep=deep, status=f"loi: {e}")
             return "Không tra được web lúc này (máy tìm kiếm không phản hồi)."
-        self.web.audit.write(self.user, "tim", q, "ok", len(hits))
+        self.web.audit.write(self.user, "tim_ky" if deep else "tim", q, "ok", len(hits))
         if not hits:
-            return "Không có kết quả web nào trên các trang được phép."
+            self._trace(kind="tim", query=q, deep=deep, status="0 kết quả", seconds=round(time.monotonic() - started, 1))
+            return note + "Không có kết quả web nào" + (" trên các trang được phép." if self.web.reader is None else
+                                                         ". Thử thuật ngữ khác, tiếng Anh, hoặc tìm kỹ.")
         rows = []
         for h in hits:
             src = self._web_source(h.title, h.url)
-            mark = " (chỉ có đoạn trích – trang không cho đọc toàn văn)" if on_domains(h.url, self.web.snippet_only) else ""
-            rows.append(f"[{src.label}] {h.title}{mark}\n{h.url}\n{h.snippet}")
-        return "\n\n".join(rows)
+            mark = ""
+            if on_domains(h.url, self.web.snippet_only) and not self.web.can_extract:
+                mark = " (chỉ có đoạn trích – trang không cho đọc toàn văn)"
+            date = f"\nNgày: {h.published}" if h.published else ""
+            rows.append(f"[{src.label}] {h.title}{mark}\n{h.url}{date}\n{h.snippet}")
+        self._trace(kind="tim", query=q, deep=deep, status="ok", seconds=round(time.monotonic() - started, 1),
+                    hits=[(self._hits[h.url].label, h.title, h.url, h.published) for h in hits])
+        tail = ""
+        if self.web.reader is not None:
+            # nhắc ngay chỗ con chính ra quyết định: gom các lần đọc vào MỘT lượt (chạy song song), đỡ nhiều lượt nối tiếp
+            tail = ("\n\n(Nếu đoạn trích trên đã đủ thì trả lời luôn. Cần đọc thêm: chọn 2–3 trang tốt nhất và gọi web_fetch "
+                    "cho TẤT CẢ trong CÙNG một lượt – chúng chạy song song.)")
+            if self._over("tim"):
+                tail += self._budget_note()
+        return note + "\n\n".join(rows) + tail
 
-    def web_fetch(self, url: str = "", find: str = "", page: Optional[int] = None) -> str:
-        url = str(url).strip()
+    def _resolve(self, url: str) -> Tuple[str, Optional[WebSource]]:
         src = self._hits.get(url)
+        if src is None:                                   # LLM hay thêm / bỏ "www.", đổi http↔https, thêm "/" cuối
+            key = url_key(url)
+            with self._lock:
+                same = next((u for u in list(self._hits) + list(self._known) if url_key(u) == key), None)
+            if same is not None:
+                url = same
+                src = self._hits.get(url)
+        if src is None and url in self._known:            # liên kết trên trang đã đọc: được đọc, đánh số khi đọc
+            src = self._web_source(self._known[url] or url, url)
+        return url, src
+
+    def web_fetch(self, url: str = "", find: str = "", page: Optional[int] = None, muc_dich: str = "",
+                  nguyen_van: bool = False, day_du: bool = False) -> str:
+        # cùng một trang được gọi 2 lần trong một lượt (chạy song song): chỉ đọc một lần
+        key = (url_key(str(url).strip()), _page(page), _truthy(nguyen_van))
+        with self._lock:
+            busy = key in self._inflight
+            self._inflight.add(key)
+        if busy:
+            return ("Trang này đang được đọc ở một lệnh khác trong cùng lượt; dùng kết quả của lệnh đó, không đọc lại.")
+        try:
+            return self._web_fetch(url, find, page, muc_dich, nguyen_van, day_du)
+        finally:
+            with self._lock:
+                self._inflight.discard(key)
+
+    def _web_fetch(self, url: str, find: str, page: Optional[int], muc_dich: str, nguyen_van: bool,
+                   day_du: bool) -> str:
+        started = time.monotonic()
+        url, src = self._resolve(str(url).strip())
         if src is None:
             self.web.audit.write(self.user, "doc", url[:300], "tu_choi")
-            return "Chỉ đọc được trang đã có trong kết quả web_search hoặc tệp đính kèm của trang đã đọc."
-        if on_domains(url, self.web.snippet_only):        # không gửi yêu cầu ra ngoài: biết trước là không đọc được
-            return (f"Trang [{src.label}] không cho đọc toàn văn tự động; chỉ dùng đoạn trích trong kết quả tìm. Tìm bản "
-                    "chính thức trên vanban.chinhphu.vn hoặc congbao.chinhphu.vn (web_search kèm số hiệu văn bản).")
+            self._trace(kind="doc", url=url, status="tu_choi: không có trong kết quả tìm")
+            return ("Chỉ đọc được trang đã có trong kết quả web_search, hoặc liên kết / tệp đính kèm của trang đã đọc "
+                    "(chép đúng địa chỉ).")
+        raw = _truthy(nguyen_van)
+        if url in self._full and not raw and not _page(page):
+            # đã có toàn văn / bản ghi chép cả trang ở kết quả trước: đọc lại chỉ tốn thời gian
+            self._trace(kind="doc", url=url, status="bo_qua: đã đọc đầy đủ trước đó")
+            return (f"Trang [{src.label}] đã được đọc đầy đủ ở kết quả trước (toàn văn hoặc bản ghi chép cả trang). Dùng "
+                    "thông tin đó; cần kiểm lại nguyên văn một điều khoản thì dùng nguyen_van=true kèm find.")
+        with self._lock:
+            self._reads[url] = self._reads.get(url, 0) + 1
+            reads = self._reads[url]
+            self._pages += 1
+        opened = self.web.reader is not None
+        if opened and reads > MAX_READS_PER_URL:
+            self._trace(kind="doc", url=url, status="tu_choi: đã đọc đủ số lần")
+            return (f"Đã đọc trang [{src.label}] {MAX_READS_PER_URL} lần trong câu hỏi này. Dùng thông tin đã có, hoặc đọc "
+                    "nguồn khác.")
+        if opened and self._over("doc") == "cung":
+            self._trace(kind="doc", url=url, status="vuot_ngan_sach")
+            return "Đã đọc quá nhiều trang cho câu hỏi này. Không đọc thêm: hãy trả lời bằng thông tin đã có."
+        full = _truthy(day_du) or raw or bool(_page(page)) or reads > 1 or official_page(url, src.title)
+        purpose = " ".join(x for x in (str(muc_dich or "").strip(), f"(từ khóa: {find})" if find else "") if x)
+        # bậc 2: đoạn nguyên văn liên quan, do dịch vụ tìm kiếm chọn từ bản trang đã lưu (nhanh, không tải trang gốc)
+        if opened and not full and self.web.can_highlight:
+            out = self._highlights(src, url, purpose or src.title, started)
+            if out is not None:
+                return out
+        # bậc 3: tải trang gốc (hạn 10 s) → trích nhờ dịch vụ nếu không tải được → con đọc đọc cả trang
+        return self._read_full(src, url, purpose, find, page, raw, started)
+
+    def _highlights(self, src: WebSource, url: str, purpose: str, started: float) -> Optional[str]:
         try:
-            doc = self.web.client.fetch(url)
+            query = self.web.guard.check(purpose, max_words=80)
+        except QueryRejected as e:              # mục đích đọc có thông tin nội bộ: không gửi ra dịch vụ, đọc cả trang
+            self._trace(kind="doc", url=url, tier=2, purpose=purpose, status=f"bo_qua_bac_2: {e}")
+            return None
+        chars = HIGHLIGHT_CHARS_DEEP if self.deep_mode else HIGHLIGHT_CHARS
+        try:
+            doc = self.web.client.highlights(url, query, chars)
         except (QueryRejected, WebUnavailable) as e:
+            self._trace(kind="doc", url=url, tier=2, purpose=purpose, status=f"bac_2_loi: {e}")
+            return None
+        if len(doc.text) < 400:                 # quá ít: không đủ để trả lời, đọc cả trang
+            self._trace(kind="doc", url=url, tier=2, purpose=purpose, status=f"bac_2_qua_ngan ({len(doc.text)} ký tự)")
+            return None
+        with self._lock:
+            self._raw_chars += len(doc.text)
+        self.web.audit.write(self.user, "doc_doan", url, "ok")
+        self._trace(kind="doc", url=url, label=src.label, tier=2, purpose=purpose, status="ok",
+                    seconds=round(time.monotonic() - started, 1), chars=len(doc.text), input=doc.text)
+        tail = self._budget_note() if self._over("doc") else ""
+        return (f"[{src.label}] {src.title}\n{doc.url}\nĐOẠN LIÊN QUAN (nguyên văn trong trang, do máy tìm kiếm chọn theo "
+                f"mục đích đọc; các đoạn cách nhau bằng …):\n{doc.text}\n(Thiếu bảng, số liệu, điều khoản, hoặc cần đọc "
+                f"cả mạch → gọi lại web_fetch cùng địa chỉ với day_du=true.){tail}")
+
+    def _read_full(self, src: WebSource, url: str, purpose: str, find: str, page: Optional[int], raw: bool,
+                   started: float) -> str:
+        doc, error = None, ""
+        if on_domains(url, self.web.snippet_only):        # biết trước máy chủ mình không tải được: nhờ dịch vụ trích
+            if not self.web.can_extract:
+                return (f"Trang [{src.label}] không cho đọc toàn văn tự động; chỉ dùng đoạn trích trong kết quả tìm. Tìm "
+                        "bản chính thức trên vanban.chinhphu.vn hoặc congbao.chinhphu.vn (web_search kèm số hiệu).")
+        else:
+            try:
+                doc = self.web.client.fetch(url)
+            except QueryRejected as e:
+                self.web.audit.write(self.user, "doc", url, "tu_choi")
+                self._trace(kind="doc", url=url, tier=3, status=f"tu_choi: {e}")
+                return f"Không đọc trang [{src.label}]: {e}"
+            except WebUnavailable as e:
+                error = str(e)
+        fetched = round(time.monotonic() - started, 1)
+        # trang tải được nhưng gần như không có chữ (nội dung dựng bằng JavaScript) cũng nhờ dịch vụ trích
+        thin = doc is not None and not doc.is_pdf and len(doc.text.strip()) < 300
+        if (doc is None or thin) and self.web.can_extract:
+            try:
+                doc = self.web.client.extract(url)
+                error = ""
+            except (QueryRejected, WebUnavailable) as e:
+                error = error or str(e)
+        if doc is None:
             self.web.audit.write(self.user, "doc", url, "loi")
-            return f"Không đọc được trang [{src.label}]: {e}"
+            self._trace(kind="doc", url=url, tier=3, purpose=purpose, status=f"loi: {error}",
+                        seconds=round(time.monotonic() - started, 1))
+            return f"Không đọc được trang [{src.label}]: {error or 'không rõ lỗi'}"
         self.web.audit.write(self.user, "doc", url, "ok")
-        if doc.title and not doc.is_pdf:
+        # tiêu đề từ kết quả tìm thường sạch hơn thẻ <title> (dính chữ menu); chỉ thay khi chưa có tiêu đề thật
+        if doc.title and not doc.is_pdf and (self.web.reader is None or src.title == src.url):
             src.title = doc.title
         notes: List[str] = []
         if doc.is_pdf:
@@ -246,14 +481,67 @@ class Toolbox:
             text = doc.text
             if doc.truncated:
                 notes.append("Trang quá dài, phần cuối không được đọc.")
-        body, more = excerpt(text, str(find or ""), self.web.max_chars)
-        if more:
-            notes.append(more)
+        with self._lock:
+            for label, link in doc.links:
+                if link not in self._hits:
+                    self._known.setdefault(link, label)
         for name, link in doc.attachments:
             att = self._web_source(f"{src.title} – tệp {name}", link)
             notes.append(f"Tệp đính kèm [{att.label}] {name}: {link}")
         tail = "".join(f"\n({n})" for n in notes)
-        return f"[{src.label}] {src.title}\n{doc.url}\n{body}{tail}"
+        short = False
+        if self.web.reader is not None and not raw and len(text.strip()) <= FULL_RAW_MAX:
+            with self._lock:                       # giữ chỗ trong trần chung (các lần đọc chạy song song)
+                short = self._raw_chars + len(text.strip()) <= RAW_TOTAL_MAX
+                if short:
+                    self._raw_chars += len(text.strip())
+        empty = ""
+        if short and len(text.strip()) < EMPTY_PAGE_CHARS:
+            # trang vỏ (mục lục, trang dựng bằng JavaScript): không phải một lần đọc thật, không tính vào ngân sách
+            with self._lock:
+                self._pages -= 1
+            empty = ("\n(Trang gần như không có nội dung chữ – có thể là trang vỏ / dựng bằng JavaScript. Không tính vào "
+                     "ngân sách; đọc nguồn khác có toàn văn.)")
+        if short:
+            # trang ngắn: đưa nguyên văn cả trang – nhanh hơn con đọc (4–6 s) và không có trích dẫn lệch
+            self._full.add(url)
+            self._trace(kind="doc", url=url, label=src.label, tier="3_ngan", purpose=purpose, status="ok",
+                        via=doc.via or "tải trực tiếp", fetch_seconds=fetched,
+                        seconds=round(time.monotonic() - started, 1), chars=len(text), input=text)
+            budget = self._budget_note() if self._over("doc") else ""
+            return (f"[{src.label}] {src.title}\n{doc.url}\nTOÀN VĂN TRANG (ngắn, đưa nguyên văn):\n{text.strip()}"
+                    f"{tail}{empty}{budget}")
+        if self.web.reader is None or raw:
+            body, more = excerpt(text, str(find or ""), self.web.max_chars)
+            if more:
+                tail = f"\n({more})" + tail
+            self._trace(kind="doc", url=url, label=src.label, tier="nguyen_van", purpose=purpose, status="ok",
+                        via=doc.via or "tải trực tiếp", fetch_seconds=fetched,
+                        seconds=round(time.monotonic() - started, 1), chars=len(body), input=body)
+            return f"[{src.label}] {src.title}\n{doc.url}\n{body}{tail}"
+        try:
+            read = self.web.reader.read(text, purpose, src.title, doc.url, links=doc.links)
+        except Exception as e:                     # con đọc lỗi: trả đoạn chữ gốc như cũ, không làm hỏng cả lượt agent
+            logger.warning(f"Con đọc lỗi, trả đoạn chữ gốc: {type(e).__name__}")
+            body, more = excerpt(text, str(find or ""), self.web.max_chars)
+            return f"[{src.label}] {src.title}\n{doc.url}\n{body}" + (f"\n({more})" if more else "") + tail
+        with self._lock:
+            u = self.reader_usage
+            u["pages"] += 1
+            u["llm_calls"] += read.calls
+            u["tokens_in"] += read.tokens_in
+            u["tokens_out"] += read.tokens_out
+            u["quotes"] += read.quotes
+            u["unverified"] += read.unverified
+        if not doc.is_pdf:            # PDF: lần sau có thể đọc trang khác (page)
+            self._full.add(url)
+        self._trace(kind="doc", url=url, label=src.label, tier=3, purpose=purpose, status="ok",
+                    via=doc.via or "tải trực tiếp", fetch_seconds=fetched, seconds=round(time.monotonic() - started, 1),
+                    chars=len(text), input=text, notes=read.notes, reader_seconds=read.seconds,
+                    reader_tokens=(read.tokens_in, read.tokens_out), unverified=read.unverified)
+        via = f" (nội dung do {doc.via} trích)" if doc.via else ""
+        budget = self._budget_note() if self._over("doc") else ""
+        return f"[{src.label}] {src.title}{via}\n{doc.url}\nBẢN GHI CHÉP CỦA TRỢ LÝ ĐỌC:\n{read.notes}{tail}{budget}"
 
     def _pdf_text(self, doc: WebPage, start: int, notes: List[str]) -> str:
         """Chữ của PDF từ trang `start`, có dấu [Trang n]. Trang scan đọc bằng OCR (WEB_PDF_OCR) trong giới hạn số trang
@@ -283,16 +571,50 @@ class Toolbox:
         return "\n".join(f"[Trang {i + 1}]\n{pages[i].strip()}" for i in range(start - 1, total))
 
     def _web_source(self, title: str, url: str) -> WebSource:
-        src = self._hits.get(url)
-        if src is None:
-            src = WebSource(len(self.web_sources) + 1, title or url, url)
-            self._hits[url] = src
-            self.web_sources.append(src)
-        return src
+        with self._lock:                        # web_search / web_fetch có thể chạy song song trong một lượt
+            src = self._hits.get(url)
+            if src is None:
+                src = WebSource(len(self.web_sources) + 1, title or url, url)
+                self._hits[url] = src
+                self.web_sources.append(src)
+            return src
 
 
 _PARAMS = {"search_internal": {"query"}, "read_document": {"document", "page_from", "page_to"},
-           "web_search": {"query"}, "web_fetch": {"url", "find", "page"}}
+           "web_search": {"query", "muc_do"}, "web_fetch": {"url", "find", "page", "muc_dich", "nguyen_van", "day_du"}}
+def url_key(url: str) -> str:
+    """Khóa so khớp địa chỉ: bỏ giao thức, "www.", dấu "/" cuối, chữ hoa ở tên miền. Chỉ để nhận ra CÙNG một trang."""
+    from urllib.parse import unquote, urlsplit
+    try:
+        p = urlsplit(url.strip())
+    except ValueError:
+        return url
+    host = (p.hostname or "").lower()
+    host = host[4:] if host.startswith("www.") else host
+    path = unquote(p.path).replace(" ", "%20")          # "a b.pdf" và "a%20b.pdf" là một trang
+    return f"{host}{path.rstrip('/')}{'?' + p.query if p.query else ''}"
+
+
+MAX_READS_PER_URL = 2        # mỗi trang: một lần đọc + một lần đọc lại (thường là đọc đầy đủ sau đoạn trích)
+BUDGET_NORMAL = (4, 4)       # ngân sách MỀM câu thường: (số lần tìm, số lần đọc trang); quá gấp đôi mới chặn hẳn
+BUDGET_DEEP = (10, 12)       # câu "tìm kỹ" / nghiên cứu
+HIGHLIGHT_CHARS = 7000       # bậc 2: số ký tự đoạn liên quan lấy mỗi trang
+HIGHLIGHT_CHARS_DEEP = 15000
+FULL_RAW_MAX = 14000         # đọc đầy đủ trang ngắn hơn mức này: đưa nguyên văn, không qua con đọc (trang điều luật 7–12 nghìn ký tự)
+EMPTY_PAGE_CHARS = 1000      # trang đọc được ít chữ hơn mức này: coi là trang vỏ, không tính vào ngân sách đọc
+RAW_TOTAL_MAX = 25000        # trần chữ thô (bậc 2 + trang ngắn) đưa thẳng cho con chính trong một câu hỏi; hết trần thì
+                             # trang ngắn cũng qua con đọc, để context con chính không phình khi đọc nhiều trang
+# cổng văn bản pháp luật chính thức: cần đúng từng điều khoản → đọc đầy đủ (bậc 3) ngay
+OFFICIAL_LEGAL = ("chinhphu.vn", "vbpl.vn", "thuvienphapluat.vn", "quochoi.vn", "congbao.chinhphu.vn", "moj.gov.vn")
+
+
+def official_page(url: str, title: str = "") -> bool:
+    return on_domains(url, OFFICIAL_LEGAL)
+
+
+def _truthy(value) -> bool:
+    return value is True or str(value).strip().lower() in ("true", "1", "co", "có", "yes")
+PARALLEL_TOOLS = {"web_search", "web_fetch"}     # chỉ gọi mạng ra ngoài, không đụng SQLite → chạy song song an toàn
 
 
 def _folded(text: str) -> str:

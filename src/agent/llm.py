@@ -141,6 +141,7 @@ class OpenAIChatModel:
         self.reasoning = reasoning_effort not in ("", "none")
         self.external = is_external_url(settings.llm.base_url)
         self.last_usage: Optional[Tuple[int, int]] = None      # (token vào, token ra kể cả suy luận) của lần gọi gần nhất
+        self.last_cached = 0                                    # token vào được tính giá đệm của lần chat() gần nhất
 
     def _create(self, system: str, user: str, max_tokens: Optional[int], temperature: Optional[float], stream: bool):
         return self._send([{"role": "system", "content": system}, {"role": "user", "content": user}],
@@ -151,6 +152,9 @@ class OpenAIChatModel:
         resp = self._send(messages, max_tokens, temperature, stream=False, **({"tools": list(tools)} if tools else {}))
         usage = getattr(resp, "usage", None)
         self.last_usage = (int(usage.prompt_tokens or 0), int(usage.completion_tokens or 0)) if usage else None
+        # phần đầu vào trùng lần gửi trước được nhà cung cấp tính giá rẻ (bộ nhớ đệm prompt); 0 nếu không báo
+        details = getattr(usage, "prompt_tokens_details", None) if usage else None
+        self.last_cached = int(getattr(details, "cached_tokens", 0) or 0) if details else 0
         msg = resp.choices[0].message
         return ToolTurn((msg.content or "").strip(), parse_tool_calls(getattr(msg, "tool_calls", None) or []))
 

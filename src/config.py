@@ -481,6 +481,45 @@ class AgentConfig(BaseModel):
         default_factory=lambda: int(os.getenv("WEB_PDF_OCR_MAX_PAGES", "40")),
         description="Số trang scan tối đa đọc trong một lần gọi web_fetch (đọc tiếp bằng page)"
     )
+    web_search_provider: str = Field(
+        default_factory=lambda: os.getenv("WEB_SEARCH_PROVIDER", "searxng").strip().lower(),
+        description="Máy tìm kiếm của agent: searxng (WEB_SEARCH_URL, tự cài, hay bị CAPTCHA) | tavily (TAVILY_API_KEY) | "
+                    "exa (EXA_API_KEY). Dịch vụ có khóa API có thêm mức tìm kỹ và trích nội dung trang khó tải"
+    )
+    tavily_api_key: str = Field(default_factory=lambda: os.getenv("TAVILY_API_KEY", ""), repr=False)
+    exa_api_key: str = Field(default_factory=lambda: os.getenv("EXA_API_KEY", ""), repr=False)
+    web_reader: bool = Field(
+        default_factory=lambda: os.getenv("WEB_READER", "off").strip().lower() in ("1", "on", "true", "bat"),
+        description="on = trang web giao cho con đọc riêng (src/agent/reader.py, cùng model LLM, context trống), con chính "
+                    "chỉ nhận bản ghi chép có trích dẫn nguyên văn; dùng hướng dẫn agent kiểu trợ lý nghiên cứu "
+                    "(prompts.AGENT_SYSTEM_OPEN). off = đưa đoạn chữ gốc (WEB_FETCH_MAX_CHARS) như cũ"
+    )
+    web_reader_max_chars: int = Field(default_factory=lambda: int(os.getenv("WEB_READER_MAX_CHARS", "60000")),
+                                      description="Số ký tự mỗi phần trang đưa cho con đọc (trang dài chia phần)")
+    web_reader_max_parts: int = Field(default_factory=lambda: int(os.getenv("WEB_READER_MAX_PARTS", "3")),
+                                      description="Số phần tối đa của một trang được đọc (song song); dài hơn thì chọn "
+                                                  "phần chứa nhiều từ của mục đích đọc nhất")
+    web_reader_max_tokens: int = Field(default_factory=lambda: int(os.getenv("WEB_READER_MAX_TOKENS", "1800")),
+                                       description="Trần token bản ghi chép của con đọc cho mỗi phần trang")
+    web_deep_max: int = Field(default_factory=lambda: int(os.getenv("WEB_DEEP_MAX", "3")),
+                              description="Số lần tìm kỹ (Tavily advanced / Exa deep-lite) tối đa mỗi câu hỏi")
+    web_debug_log: bool = Field(
+        default_factory=lambda: os.getenv("WEB_DEBUG_LOG", "off").strip().lower() in ("1", "on", "true", "bat"),
+        description="CHỈ BẢN TEST: mỗi câu hỏi đi qua agent ghi một file Markdown (src/agent/webdebug.py) – câu tìm, trang "
+                    "đọc, chữ con đọc nhận và ghi chép, thời gian từng bước, câu trả lời. CÓ ghi câu hỏi: mặc định tắt"
+    )
+    web_snippet_chars: int = Field(
+        default_factory=lambda: int(os.getenv("WEB_SNIPPET_CHARS", "1500")),
+        description="Exa: số ký tự đoạn liên quan trong MỖI kết quả tìm (bậc 1). Dài hơn → con chính thường đủ ý ngay sau lượt tìm, "
+                    "bớt lượt đọc trang"
+    )
+    web_debug_dir: str = Field(default_factory=lambda: os.getenv("WEB_DEBUG_DIR", "data/web_kiem_tra"))
+    agent_route: str = Field(
+        default_factory=lambda: os.getenv("AGENT_ROUTE", "rules").strip().lower(),
+        description="rules = chỉ câu khớp intent.needs_agent đi vòng lặp agent; wide = thêm câu nhắc tới tiêu chuẩn, văn "
+                    "bản pháp luật, kiến thức / thị trường bên ngoài (intent.needs_web), và câu bị bộ định tuyến coi là "
+                    "ngoài phạm vi kho cũng giao cho agent tự xét (tìm web) thay vì từ chối ngay"
+    )
     web_audit_log: str = Field(
         default_factory=lambda: os.getenv("WEB_AUDIT_LOG", "data/web_search_log.jsonl"),
         description="Sổ tra cứu web: ai, lúc nào, câu tìm kiếm / địa chỉ gửi ra ngoài, trạng thái (không ghi câu hỏi gốc); "
