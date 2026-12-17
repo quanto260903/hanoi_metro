@@ -187,7 +187,7 @@ Câu hỏi "văn bản … về giao việc" (không có chữ "nhiệm vụ") v
   - chèn văn bản có bằng chứng về đơn vị sở hữu;
   - giữ tối đa 3 đoạn cho mỗi văn bản;
   - với cặp bản Việt/Anh thì ưu tiên bản tiếng Việt.
-- Mở rộng đoạn cha cho 6 kết quả đầu (`SEARCH_PARENT_EXPAND`). Reranker tắt (`RERANK=off`): đo 04/12 trên CPU tăng R@10 câu tự nhiên 38→45% nhưng ~30 s/câu. Cộng điểm thay chia chỗ 7+1: chỉ hơn 1/180 câu, không đổi.
+- Mở rộng đoạn cha cho 16 kết quả đầu (`SEARCH_PARENT_EXPAND`). Reranker tắt (`RERANK=off`): đo 04/12 trên CPU tăng R@10 câu tự nhiên 38→45% nhưng ~30 s/câu. Cộng điểm thay chia chỗ 7+1: chỉ hơn 1/180 câu, không đổi.
 - Mọi truy vấn đều mang `Filters` quyền và mức mật; không bao giờ bỏ qua bộ lọc quyền. Năm, loại văn bản được hỏi (`loai_hoi`:
   "Báo cáo nào…", "Tìm quyết định…") và hướng đến/đi trong câu là **ưu tiên**, không lọc cứng (`_preferred`): xen kẽ kết quả
   khớp với không lọc, vì 30–43% văn bản chưa có các trường này.
@@ -195,7 +195,10 @@ Câu hỏi "văn bản … về giao việc" (không có chữ "nhiệm vụ") v
   `plan_relations`: bảng `doc_relations` hai chiều, lọc quyền, không gọi LLM.
 
 **Bước 6 – Viết câu trả lời** (`src/agent/assistant.py`, `prompts.py`, `llm.py`)
-- `build_context` đánh số [n] theo từng văn bản, ngân sách 6000 token (`AGENT_CONTEXT_BUDGET_TOKENS`).
+- `build_context` đánh số [n] theo từng văn bản, ngân sách 15.000 token (`AGENT_CONTEXT_BUDGET_TOKENS`), lấy 16 đoạn
+  (`SEARCH_FINAL_K`, `SEARCH_PARENT_EXPAND`). Đo 17/12 trên 364 câu: đáp án nằm trong ngữ cảnh 234 (6.000/8 đoạn) → 251.
+- Đầu ra `LLM_MAX_TOKENS` 10.000 gồm cả token suy luận; chạm trần thì câu trả lời kèm `CUT_NOTE`. Chỉ bước viết câu trả lời
+  suy luận (`LLM_ANSWER_REASONING_EFFORT=medium`); bước phụ và lượt gọi công cụ giữ `LLM_REASONING_EFFORT=none` (OpenAI trả 400).
 - Prompt `ANSWER_SYSTEM`: chỉ trả lời từ ngữ cảnh, trích dẫn [n], nói rõ khi không có thông tin.
 - Khi LLM là dịch vụ ngoài, bộ chặn danh sách đen (`Blocklist.assert_allowed`) chạy trước khi gửi.
 - Sau khi có câu trả lời:

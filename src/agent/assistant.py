@@ -637,7 +637,7 @@ class DocumentAssistant:
         timed = self.engine.parse(question).timed
         guard = self.outbound_guard if getattr(self.llm, "external", False) else None
         box = Toolbox(self, filters, web=self.web, user=user, outbound=guard, doc_ids=used,
-                      result_tokens=max(500, self.cfg.context_budget_tokens // 2))
+                      result_tokens=max(500, self.cfg.context_budget_tokens // 5))
         run = AgentRun(self.llm, box, question, self.cfg.organization, history=history, max_steps=self.cfg.agent_max_steps,
                        temperature=self.cfg.temperature, outbound=guard, linker=self.linker,
                        finish_notes=lambda ids: document_warnings(self.store, ids, self.cfg.low_read_ratio)

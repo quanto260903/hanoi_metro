@@ -29,6 +29,10 @@ class LLMError(RuntimeError):
         self.code = code
 
 
+# nối vào câu trả lời khi LLM dừng vì hết hạn mức token ra, để người hỏi không tưởng đó là câu trả lời đầy đủ
+CUT_NOTE = "\n\n> Câu trả lời đã chạm giới hạn độ dài nên bị cắt. Bạn hãy hỏi hẹp hơn hoặc hỏi tiếp phần còn lại."
+
+
 class ChatModel(Protocol):
     external: bool   # True: dữ liệu gửi ra dịch vụ bên ngoài máy chủ nội bộ
 
@@ -131,38 +135,47 @@ class OllamaChatModel:
 
 
 class OpenAIChatModel:
-    def __init__(self, temperature: float, max_tokens: int, reasoning_effort: str = ""):
+    def __init__(self, temperature: float, max_tokens: int, reasoning_effort: str = "", answer_effort: str = ""):
+        """reasoning_effort: các bước phụ (phân tích câu hỏi, tóm tắt từng phần…); answer_effort: bước viết câu trả lời
+        (stream, lượt cuối của vòng lặp agent), trống = như reasoning_effort. Token suy luận tính chung vào max_tokens."""
         self.client = settings.get_llm_client()
         self.model = settings.llm.model_name
         self.temperature = temperature
         self.max_tokens = max_tokens
-        self.extra = {"reasoning_effort": reasoning_effort} if reasoning_effort else {}
-        # mô hình suy luận (reasoning_effort khác none) chỉ nhận temperature mặc định → không gửi tham số này
-        self.reasoning = reasoning_effort not in ("", "none")
+        self.effort = reasoning_effort
+        self.answer_effort = answer_effort or reasoning_effort
         self.external = is_external_url(settings.llm.base_url)
         self.last_usage: Optional[Tuple[int, int]] = None      # (token vào, token ra kể cả suy luận) của lần gọi gần nhất
 
     def _create(self, system: str, user: str, max_tokens: Optional[int], temperature: Optional[float], stream: bool):
         return self._send([{"role": "system", "content": system}, {"role": "user", "content": user}],
-                          max_tokens, temperature, stream=stream)
+                          max_tokens, temperature, stream=stream, effort=self.answer_effort if stream else self.effort)
 
     def chat(self, messages: List[dict], tools: Sequence[dict], max_tokens: Optional[int] = None,
              temperature: Optional[float] = None) -> ToolTurn:
-        resp = self._send(messages, max_tokens, temperature, stream=False, **({"tools": list(tools)} if tools else {}))
+        # gpt-6.1 từ chối (400) khi vừa có công cụ vừa suy luận qua /v1/chat/completions: lượt có công cụ dùng mức phụ
+        resp = self._send(messages, max_tokens, temperature, stream=False, effort=self.effort if tools else self.answer_effort,
+                          **({"tools": list(tools)} if tools else {}))
         usage = getattr(resp, "usage", None)
         self.last_usage = (int(usage.prompt_tokens or 0), int(usage.completion_tokens or 0)) if usage else None
         msg = resp.choices[0].message
-        return ToolTurn((msg.content or "").strip(), parse_tool_calls(getattr(msg, "tool_calls", None) or []))
+        content = (msg.content or "").strip()
+        if getattr(resp.choices[0], "finish_reason", None) == "length":
+            logger.warning("LLM dừng vì hết LLM_MAX_TOKENS; câu trả lời bị cắt.")
+            content += CUT_NOTE
+        return ToolTurn(content, parse_tool_calls(getattr(msg, "tool_calls", None) or []))
 
-    def _send(self, messages: List[dict], max_tokens: Optional[int], temperature: Optional[float], stream: bool, **extra):
+    def _send(self, messages: List[dict], max_tokens: Optional[int], temperature: Optional[float], stream: bool, effort: str, **extra):
+        # mô hình đang suy luận (effort khác none) chỉ nhận temperature mặc định → không gửi tham số này
+        reasoning = effort not in ("", "none")
         try:
             return self.client.chat.completions.create(
                 model=self.model,
                 messages=messages,
-                **({} if self.reasoning else {"temperature": self.temperature if temperature is None else temperature}),
+                **({} if reasoning else {"temperature": self.temperature if temperature is None else temperature}),
                 stream=stream,
                 **token_limit_kwargs(settings.llm.base_url, max_tokens or self.max_tokens),
-                **self.extra,
+                **({"reasoning_effort": effort} if effort else {}),
                 **extra,
             )
         except Exception as e:
@@ -185,6 +198,9 @@ class OpenAIChatModel:
             for event in self._create(system, user, max_tokens, temperature, stream=True):
                 if event.choices and event.choices[0].delta and event.choices[0].delta.content:
                     yield event.choices[0].delta.content
+                if event.choices and getattr(event.choices[0], "finish_reason", None) == "length":
+                    logger.warning("LLM dừng vì hết LLM_MAX_TOKENS; câu trả lời bị cắt.")
+                    yield CUT_NOTE
         except LLMError:
             raise
         except Exception as e:
@@ -203,4 +219,5 @@ def create_chat_model() -> ChatModel:
             temperature=cfg.temperature,
             max_tokens=cfg.max_tokens,
         )
-    return OpenAIChatModel(cfg.temperature, cfg.max_tokens, os.getenv("LLM_REASONING_EFFORT", ""))
+    return OpenAIChatModel(cfg.temperature, cfg.max_tokens, os.getenv("LLM_REASONING_EFFORT", ""),
+                           os.getenv("LLM_ANSWER_REASONING_EFFORT", ""))

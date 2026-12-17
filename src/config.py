@@ -95,7 +95,7 @@ class LLMConfig(BaseModel):
         default_factory=lambda: float(os.getenv("LLM_TEMPERATURE", "0.2"))
     )
     max_tokens: int = Field(
-        default_factory=lambda: int(os.getenv("LLM_MAX_TOKENS", "6144"))
+        default_factory=lambda: int(os.getenv("LLM_MAX_TOKENS", "10000"))
     )
     timeout_seconds: int = Field(
         default_factory=lambda: int(os.getenv("LLM_TIMEOUT_SECONDS", "90"))
@@ -200,8 +200,8 @@ class RetrievalConfig(BaseModel):
                     "always: luôn chạy song song với nhánh vector như trước 04/12"
     )
     max_chunks_per_doc: int = Field(default_factory=lambda: int(os.getenv("SEARCH_MAX_CHUNKS_PER_DOC", "3")))
-    final_k: int = Field(default_factory=lambda: int(os.getenv("SEARCH_FINAL_K", "8")))
-    parent_expand: int = Field(default_factory=lambda: int(os.getenv("SEARCH_PARENT_EXPAND", "6")))
+    final_k: int = Field(default_factory=lambda: int(os.getenv("SEARCH_FINAL_K", "16")))
+    parent_expand: int = Field(default_factory=lambda: int(os.getenv("SEARCH_PARENT_EXPAND", "16")))
     rerank: str = Field(
         default_factory=lambda: os.getenv("RERANK", "off"),
         description="'off' (mặc định: trên CPU ~27 s/câu, đo 04/12), 'auto' (bật khi có bge-reranker-v2-m3 qua "
@@ -384,7 +384,7 @@ class AgentConfig(BaseModel):
         description="Header Host được chấp nhận (chống DNS rebinding); LibreChat trong Docker gọi qua host.docker.internal"
     )
     context_budget_tokens: int = Field(
-        default_factory=lambda: int(os.getenv("AGENT_CONTEXT_BUDGET_TOKENS", "6000")),
+        default_factory=lambda: int(os.getenv("AGENT_CONTEXT_BUDGET_TOKENS", "15000")),
         description="Tổng token ngữ cảnh tài liệu đưa vào một lần gọi LLM"
     )
     summary_batch_tokens: int = Field(
