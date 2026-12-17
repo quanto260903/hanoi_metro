@@ -313,8 +313,8 @@ class DocumentAssistant:
 
     def list_documents(self, query: str = "", filters: Optional[Filters] = None, limit: int = 50) -> Answer:
         q = self.engine.parse(query) if query else self.engine.parse("tất cả")
-        docs, total = self.engine.list_documents(q, filters, limit=limit)
-        return Answer(format_listing(docs, total))
+        docs, total, notes = self.engine.listing(q, filters, limit=limit)
+        return Answer("\n\n".join([format_listing(docs, total), *(f"> {n}" for n in notes)]), notes=notes)
 
     # ------------------------------------------------------------------ nhiệm vụ được giao (src/agent/tasks.py)
     def task_query(self, question: str, follow_up: str = ""):
@@ -548,7 +548,7 @@ class DocumentAssistant:
             notes.append(f"Bản đồ thực thể: ưu tiên văn bản liên quan {res.map_scope.describe()}.")
         if res.query.listing and res.listing:
             docs, total = res.listing
-            return Plan(direct=format_listing(docs, total), notes=notes)
+            return Plan(direct=format_listing(docs, total), notes=notes + res.listing_notes)
         if not res.evidence:
             return Plan(direct="Không tìm thấy tài liệu nội bộ nào liên quan đến câu hỏi.", notes=notes)
         context, sources = build_context(res.evidence, self.cfg.context_budget_tokens)

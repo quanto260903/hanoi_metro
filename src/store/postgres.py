@@ -158,11 +158,23 @@ class PostgresStore:
                 ).fetchall()
         return [DocRecord(**r["meta"]) for r in rows]
 
-    def list_documents(self, filters: Filters, keyword: str = "", limit: int = 200, offset: int = 0) -> Tuple[List[DocRecord], int]:
+    def list_documents(self, filters: Filters, keyword: str = "", limit: int = 200, offset: int = 0,
+                       groups: Sequence[Sequence[str]] = (), issued: Optional[Tuple[str, str]] = None,
+                       undated: bool = False) -> Tuple[List[DocRecord], int]:
         where, args = self._filter_sql(filters, alias="")
         for term in content_terms(keyword):
             where.append("unaccent(lower(coalesce(trich_yeu,'') || ' ' || coalesce(so_hieu,'') || ' ' || source_file)) LIKE %s")
             args.append(f"%{fold(term)}%")
+        for group in groups:
+            options = [[fold(w) for w in option.split()] for option in group if option.strip()]
+            if options:
+                where.append("(" + " OR ".join("(" + " AND ".join(["unaccent(lower(coalesce(trich_yeu,'') || ' ' || coalesce(so_hieu,'') || ' ' || source_file)) LIKE %s"] * len(o)) + ")" for o in options) + ")")
+                args.extend(f"%{w}%" for o in options for w in o)
+        if issued:
+            where.append("ngay_ban_hanh BETWEEN %s AND %s")
+            args.extend(issued)
+        if undated:
+            where.append("ngay_ban_hanh IS NULL")
         clause = ("WHERE " + " AND ".join(where)) if where else ""
         with self._pool.connection() as c:
             total = c.execute(f"SELECT COUNT(*) AS n FROM documents {clause}", args).fetchone()["n"]

@@ -41,6 +41,7 @@ from src.indexing.models import DocRecord
 from src.store.base import NGUON_AI, NGUON_LUAT, DocField, DocRelation, DocTask, Filters
 from src.text.codes import extract_codes, normalize_code
 from src.text.normalize import approx_tokens, fold
+from src.text.period import document_periods
 
 logger = logging.getLogger("hanoi_metro.enrich")
 
@@ -362,6 +363,26 @@ def quality_fields(doc: DocRecord, routing: RoutingTable, ledger: LedgerQuality)
     return out
 
 
+def period_field(doc: DocRecord, pages: Dict[int, str]) -> DocField:
+    """Kỳ mà văn bản báo cáo / lên kế hoạch (src.text.period). Luôn ghi, kể cả rỗng, để chạy lại thì giá trị cũ không sót."""
+    first = pages[min(pages)] if pages else ""
+    name = re.sub(r"\.[A-Za-z]{3,4}$", "", doc.source_file)
+    return DocField("ky_van_ban", ";".join(document_periods(name, doc.trich_yeu, first, doc.ngay_ban_hanh or "")),
+                    NGUON_LUAT, min(pages) if pages else None, "", RULES_VERSION)
+
+
+def refresh_fields(store, docs: Sequence[DocRecord], routing: RoutingTable, ledger: LedgerQuality) -> Counter:
+    """Tính lại tỷ lệ đọc được và kỳ văn bản. Không gọi API, không đụng quan hệ, hiệu lực, payload Qdrant."""
+    counts: Counter = Counter()
+    for doc in docs:
+        fields = quality_fields(doc, routing, ledger) + [period_field(doc, document_pages(store, doc.doc_id))]
+        for name in store.set_doc_fields(doc.doc_id, fields):
+            counts[f"doi_{name}"] += 1
+        counts["co_ky"] += bool(fields[-1].gia_tri)
+    counts["van_ban"] = len(docs)
+    return counts
+
+
 # ====================================================================== chạy luật
 @dataclass
 class EnrichStats:
@@ -382,6 +403,7 @@ def run_rules(store, docs: Sequence[DocRecord], routing: RoutingTable, ledger: L
         if eff:
             fields.append(eff)
         fields += quality_fields(doc, routing, ledger)
+        fields.append(period_field(doc, pages))
         relations = extract_relations(doc, pages)
         link_targets(relations, store)
         store.set_doc_relations(doc.doc_id, relations, NGUON_LUAT)
@@ -832,6 +854,7 @@ def main(argv=None) -> int:
     s.add_argument("--results", type=Path, default=None, help="Thư mục pages_routed.csv (mặc định CORPUS_RESULTS_DIR)")
     s.add_argument("--labels-file", type=Path, default=None, help="File duyệt nhãn để ghi gợi ý AI (cột phong_goi_y)")
     sub.add_parser("thong-ke")
+    sub.add_parser("bo-sung", help="Tính lại tỷ lệ đọc được và kỳ văn bản cho cả kho (nhanh, không gọi API)")
     s = sub.add_parser("xuat-kiem-tra")
     s.add_argument("--out", type=Path, default=None)
     s = sub.add_parser("tinh-lai-ai", help="Áp lại bộ đọc kết quả lên phản hồi AI đã lưu (không gọi API)")
@@ -875,6 +898,10 @@ def main(argv=None) -> int:
 
     docs, _ = rt.store.list_documents(Filters(), limit=1_000_000)
     all_docs = docs
+    if args.cmd == "bo-sung":
+        ledger = LedgerQuality.load(settings.ingestion.state_db_path.with_name("vlm_ledger.db"), settings.vlm.max_tokens)
+        print("Kết quả:", dict(refresh_fields(rt.store, docs, RoutingTable.load(Path(settings.agent.enrich_results_dir)), ledger)))
+        return 0
     if args.doc:
         docs = [d for d in docs if d.doc_id == args.doc.lower()]
     if args.doc_file:

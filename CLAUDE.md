@@ -157,6 +157,14 @@ Câu hỏi "văn bản … về giao việc" (không có chữ "nhiệm vụ") v
 - Nhánh vector thưa là BM25 theo từ; IDF do Qdrant tính lúc truy vấn (`python -m src.cli idf [bat|tat]`, có hiệu lực ngay).
   Đo 16/12 trên 504 câu (xen kẽ + IDF): R@5 351 → 366, đoạn có đáp án nằm trong phần gửi LLM 369 → 379; mất 3 câu tự sinh
   kiểu "Văn bản của <cơ quan> về <chủ đề chung>". Chỉ bật IDF, không xen kẽ: gần như không đổi.
+- Câu nêu kỳ ("tháng 8/2026", "quý III", "01–20/3/2026", `src/text/period.py`) → xen kẽ kết quả trong văn bản CỦA đúng kỳ đó
+  (`PERIOD_PREFER=on`, trường `ky_van_ban` trong `doc_fields`; tiền tố `kh:` = kỳ nằm ở phần kế hoạch). Đo 17/12: 17 câu hỏi
+  báo cáo theo kỳ, đúng văn bản ở vị trí 1: 3 → 14, trong 3 vị trí đầu: 7 → 17; 638 câu khác không đổi đáng kể. Sau khi nạp hoặc
+  đọc bù văn bản PHẢI chạy `python -m src.indexing.enrich bo-sung` (không gọi API): tính lại kỳ và tỷ lệ đọc được; bỏ bước này
+  thì cảnh báo "đọc kém" sai (17/12: 817 văn bản, thật ra chỉ 4).
+- Câu liệt kê (`SearchEngine.listing`): chỉ khi từ liệt kê đi với loại văn bản ("liệt kê các nhà ga" → LLM). Lọc cứng loại, kỳ,
+  đơn vị ("của X" = X ban hành/chủ trì); chủ đề so với số hiệu, trích yếu, tên file rồi mới tới phần đầu nội dung. Luôn kèm
+  ghi chú điều kiện đã áp dụng và số văn bản thiếu loại/ngày. Công văn gồm cả mã cơ quan trong `loai_vb` (SXD, VP…).
 - Khi có phạm vi bản đồ, mỗi lượt chạy **hai câu tìm** rồi xen kẽ kết quả (`_both`): cả câu, và phần chủ đề đã bỏ
   tên thực thể (`strip_phrases`). Chỉ dùng phần chủ đề thì mất tín hiệu "văn bản CỦA đơn vị" (đo: R@10 câu có tên
   đơn vị 77% → 70%); chỉ dùng cả câu thì tên đơn vị lấn át chủ đề ("hạ tầng truyền dẫn của XN2A" ra thông báo chung).

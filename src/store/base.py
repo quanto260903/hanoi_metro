@@ -7,7 +7,7 @@ nên gộp RRF giống nhau cho mọi hệ và đổi nhánh từ khóa chỉ l�
 
 import re
 from dataclasses import dataclass, field
-from typing import Dict, FrozenSet, List, Optional, Protocol, Sequence, Tuple
+from typing import Any, Dict, FrozenSet, List, Optional, Protocol, Sequence, Tuple
 
 from src.indexing.models import Chunk, DocRecord, ParentSection
 from src.text.abbrev import Expansion
@@ -56,6 +56,8 @@ class ParsedQuery:
     # loại văn bản là ĐỐI TƯỢNG được hỏi ("Báo cáo nào…", "Tìm quyết định về…"), khác loai_vb (mọi chữ loại văn bản
     # trong câu, kể cả "góp ý dự thảo hợp đồng") – hỏi đáp chỉ ưu tiên theo loai_hoi
     loai_hoi: List[str] = field(default_factory=list)
+    # khoảng thời gian nêu trong câu ("tháng 8/2026", "quý III", "01–20/3/2026"): src.text.period.Period
+    periods: List[Any] = field(default_factory=list)
 
 
 Ranked = List[Tuple[str, int]]
@@ -179,7 +181,12 @@ class DocumentStore(Protocol):
 
     def find_documents_by_code(self, code: str, limit: int = 5) -> List[DocRecord]: ...
 
-    def list_documents(self, filters: Filters, keyword: str = "", limit: int = 200, offset: int = 0) -> Tuple[List[DocRecord], int]: ...
+    def list_documents(self, filters: Filters, keyword: str = "", limit: int = 200, offset: int = 0,
+                       groups: Sequence[Sequence[str]] = (), issued: Optional[Tuple[str, str]] = None,
+                       undated: bool = False) -> Tuple[List[DocRecord], int]:
+        """groups: mỗi nhóm cần ít nhất một cách viết (mọi từ của cách viết đó) có trong số hiệu / trích yếu / tên file.
+        issued: ngày ban hành trong khoảng ISO (từ, đến); undated: chỉ văn bản chưa rõ ngày ban hành."""
+        ...
 
     def get_chunks(self, chunk_ids: Sequence[str]) -> Dict[str, Chunk]: ...
 

@@ -223,6 +223,10 @@ class RetrievalConfig(BaseModel):
         default_factory=lambda: os.getenv("MAP_INTERLEAVE", "on").strip().lower() not in ("off", "0", "false"),
         description="Xen kẽ 1–1 kết quả trong phạm vi bản đồ với kết quả toàn kho; off = chia chỗ theo MAP_GLOBAL_SLOTS"
     )
+    period_prefer: bool = Field(
+        default_factory=lambda: os.getenv("PERIOD_PREFER", "on").strip().lower() not in ("off", "0", "false"),
+        description="Câu nêu kỳ (tháng, quý, khoảng ngày): xen kẽ kết quả trong văn bản của đúng kỳ đó với kết quả toàn kho"
+    )
     map_global_slots: int = Field(
         default_factory=lambda: int(os.getenv("MAP_GLOBAL_SLOTS", "1")),
         description="Khi bản đồ thu hẹp phạm vi: số kết quả (trong SEARCH_FINAL_K) luôn lấy từ toàn kho; 0 = như cũ"

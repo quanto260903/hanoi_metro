@@ -8,6 +8,7 @@ nhiều người dùng, đặt KEYWORD_BACKEND=postgres.
 
 import difflib
 import json
+import re
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -210,12 +211,24 @@ class SQLiteStore:
                     rows = c.execute(f"SELECT meta_json FROM documents WHERE doc_id IN ({marks})", close).fetchall()
         return [DocRecord(**json.loads(r["meta_json"])) for r in rows]
 
-    def list_documents(self, filters: Filters, keyword: str = "", limit: int = 200, offset: int = 0) -> Tuple[List[DocRecord], int]:
+    def list_documents(self, filters: Filters, keyword: str = "", limit: int = 200, offset: int = 0,
+                       groups: Sequence[Sequence[str]] = (), issued: Optional[Tuple[str, str]] = None,
+                       undated: bool = False) -> Tuple[List[DocRecord], int]:
         where, args = self._filter_sql(filters, alias="")
         if keyword:
             for term in content_terms(keyword):
                 where.append("meta_fold LIKE ?")
                 args.append(f"%{fold(term)}%")
+        for group in groups:
+            options = [[fold(w) for w in option.split()] for option in group if option.strip()]
+            if options:
+                where.append("(" + " OR ".join("(" + " AND ".join(["meta_fold LIKE ?"] * len(o)) + ")" for o in options) + ")")
+                args.extend(f"%{w}%" for o in options for w in o)
+        if issued:
+            where.append("ngay_ban_hanh BETWEEN ? AND ?")
+            args.extend(issued)
+        if undated:
+            where.append("(ngay_ban_hanh IS NULL OR ngay_ban_hanh = '')")
         clause = ("WHERE " + " AND ".join(where)) if where else ""
         with self._conn() as c:
             total = c.execute(f"SELECT COUNT(*) FROM documents {clause}", args).fetchone()[0]
@@ -386,6 +399,33 @@ class SQLiteStore:
         return out
 
     # ------------------------------------------------------------------ metadata bổ sung (src.indexing.enrich)
+    def document_types(self) -> List[str]:
+        """Các mã loại văn bản đang có trong kho (cột loai_vb)."""
+        with self._conn() as c:
+            return [r[0] for r in c.execute("SELECT DISTINCT loai_vb FROM documents WHERE loai_vb != ''")]
+
+    def docs_with_field(self, truong: str, contains: str) -> Dict[str, str]:
+        """{doc_id: giá trị} các văn bản có trường `truong` chứa chuỗi `contains`. KHÔNG lọc quyền: chỉ dùng làm phạm vi tìm."""
+        with self._conn() as c:
+            rows = c.execute("SELECT doc_id, gia_tri FROM doc_fields WHERE truong = ? AND instr(gia_tri, ?) > 0", (truong, contains))
+            return {r[0]: r[1] for r in rows}
+
+    def docs_opening_with(self, phrases: Sequence[str], max_seq: int = 6) -> set:
+        """doc_id các văn bản có ĐỦ các cụm (đúng thứ tự từ) trong mấy đoạn đầu. KHÔNG lọc quyền: chỉ dùng làm phạm vi tìm."""
+        out: Optional[set] = None
+        with self._conn() as c:
+            for phrase in phrases:
+                words = re.findall(r"[0-9a-z]+", fold(phrase))
+                if not words:
+                    continue
+                rows = c.execute("SELECT DISTINCT ch.doc_id FROM chunks_fts JOIN chunks ch ON ch.chunk_id = chunks_fts.chunk_id "
+                                 "WHERE chunks_fts MATCH ? AND ch.seq < ?", (f'"{" ".join(words)}"', max_seq))
+                found = {r[0] for r in rows}
+                out = found if out is None else out & found
+                if not out:
+                    return set()
+        return out or set()
+
     @staticmethod
     def _parts(ids: Sequence[str], size: int = 500) -> Iterator[List[str]]:
         ids = list(ids)
