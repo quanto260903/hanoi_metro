@@ -155,6 +155,38 @@ class SQLiteStore:
             )
         self._so_hieu_cache = None
 
+    def update_metadata(self, doc: DocRecord, head: Tuple[str, str]) -> None:
+        """Ghi lại số hiệu, ngày, năm, loại của văn bản đã có, không lập chỉ mục lại. head = (dòng ngữ cảnh cũ, mới) ở đầu mỗi đoạn;
+        số hiệu mới được thêm vào bảng mã của đoạn đầu, số hiệu cũ vẫn tra được. Vector không đổi."""
+        norm = normalize_code(doc.so_hieu) if doc.so_hieu else ""
+        old_head, new_head = head
+        with self._write_lock, self._conn() as c:
+            c.execute("UPDATE documents SET so_hieu = ?, so_hieu_norm = ?, ngay_ban_hanh = ?, nam = ?, loai_vb = ?, meta_fold = ?, "
+                      "meta_json = ? WHERE doc_id = ?",
+                      (doc.so_hieu, norm, doc.ngay_ban_hanh or None, doc.nam, doc.loai_vb,
+                       fold(" ".join([doc.so_hieu, doc.trich_yeu, doc.title, doc.source_file])),
+                       json.dumps(doc.to_dict(), ensure_ascii=False), doc.doc_id))
+            if old_head and old_head != new_head:
+                rows = c.execute("SELECT chunk_id, context, search_text FROM chunks WHERE doc_id = ? AND substr(context, 1, ?) = ?",
+                                 (doc.doc_id, len(old_head), old_head)).fetchall()
+                c.executemany("UPDATE chunks SET context = ?, search_text = ? WHERE chunk_id = ?",
+                              [(new_head + r["context"][len(old_head):], new_head + r["search_text"][len(old_head):]
+                                if r["search_text"].startswith(old_head) else r["search_text"], r["chunk_id"]) for r in rows])
+                # chunk_id trong bảng FTS không có chỉ mục: quét một lần lấy rowid rồi mới sửa từng dòng
+                heads = {r["chunk_id"]: fold(new_head + r["context"][len(old_head):]) for r in rows}
+                found = c.execute("SELECT rowid, chunk_id FROM chunks_fts WHERE chunk_id IN (SELECT chunk_id FROM chunks WHERE doc_id = ?)",
+                                  (doc.doc_id,)).fetchall()
+                c.executemany("UPDATE chunks_fts SET head = ? WHERE rowid = ?",
+                              [(heads[r["chunk_id"]], r["rowid"]) for r in found if r["chunk_id"] in heads])
+            if norm and norm[:1].isdigit():
+                first = c.execute("SELECT chunk_id FROM chunks WHERE doc_id = ? ORDER BY seq LIMIT 1", (doc.doc_id,)).fetchone()
+                if first and not c.execute("SELECT 1 FROM chunk_codes WHERE doc_id = ? AND code = ?", (doc.doc_id, norm)).fetchone():
+                    c.execute("INSERT INTO chunk_codes VALUES (?,?,?)", (norm, first["chunk_id"], doc.doc_id))
+                c.execute("UPDATE doc_relations SET doc_id_dich = '' WHERE doc_id_dich = ? AND so_hieu_dich_norm != ?", (doc.doc_id, norm))
+                c.execute("UPDATE doc_relations SET doc_id_dich = ? WHERE coalesce(doc_id_dich, '') = '' AND so_hieu_dich_norm = ? "
+                          "AND doc_id != ?", (doc.doc_id, norm, doc.doc_id))
+        self._so_hieu_cache = None
+
     def set_pending_pages(self, pending: Dict[str, int]) -> int:
         with self._write_lock, self._conn() as c:
             rows = [(int(n), doc_id) for doc_id, n in pending.items()]

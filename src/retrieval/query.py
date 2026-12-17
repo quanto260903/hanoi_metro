@@ -21,11 +21,13 @@ _LOAI_WORDS = {
 }
 LOAI_NAMES = {"QĐ": "Quyết định", "CV": "Công văn", "TTr": "Tờ trình", "TB": "Thông báo", "BB": "Biên bản", "KH": "Kế hoạch",
               "BC": "Báo cáo", "GM": "Giấy mời", "HĐ": "Hợp đồng", "QC": "Quy chế", "NQ": "Nghị quyết", "NĐ": "Nghị định",
-              "TT": "Thông tư"}
+              "TT": "Thông tư", "QyĐ": "Quy định", "PA": "Phương án", "PL": "Phụ lục", "QTr": "Quy trình", "STAY": "Sổ tay",
+              "TCh": "Tiêu chuẩn", "TLKT": "Tài liệu kỹ thuật"}
 # Mã loại văn bản có thật. Số hiệu công văn không có mã loại ("19830/SXD-GT") nên cột loai_vb mang mã cơ quan (SXD, VP, STC…):
 # mọi mã ngoài tập này được tính là công văn khi liệt kê.
 KNOWN_TYPES = frozenset(_LOAI_WORDS.values()) | {
-    "QyĐ", "HD", "PA", "TM", "PT", "CTr", "PC", "ĐA", "KL", "CĐ", "QT", "PL", "GGT", "GP", "CT", "TTLT", "L", "BTĐ", "TRĐT"}
+    "QyĐ", "HD", "PA", "TM", "PT", "CTr", "PC", "ĐA", "KL", "CĐ", "QT", "PL", "GGT", "GP", "CT", "TTLT", "L", "BTĐ", "TRĐT",
+    "TLKT", "QTR", "QTr", "STAY", "TCh"}
 _LOAI_ALT = "|".join(_LOAI_WORDS)
 _DOC_KINDS = rf"(van ban|tai lieu|ho so|{_LOAI_ALT})"
 _MANY = r"(?:(?:tat ca|toan bo|cac|nhung)\s+)*"

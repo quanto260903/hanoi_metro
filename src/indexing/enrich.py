@@ -29,15 +29,19 @@ import re
 import sqlite3
 import sys
 import threading
+import time
 import unicodedata
 from collections import Counter
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
+from src.indexing import metadata
+from src.indexing.document import read_frontmatter
 from src.indexing.models import DocRecord
+from src.indexing.structured import StructuredChunker
 from src.store.base import NGUON_AI, NGUON_LUAT, DocField, DocRelation, DocTask, Filters
 from src.text.codes import extract_codes, normalize_code
 from src.text.normalize import approx_tokens, fold
@@ -381,6 +385,53 @@ def refresh_fields(store, docs: Sequence[DocRecord], routing: RoutingTable, ledg
         counts["co_ky"] += bool(fields[-1].gia_tri)
     counts["van_ban"] = len(docs)
     return counts
+
+
+def sync_metadata_payload(vector, docs: Sequence[DocRecord], attempts: int = 4) -> int:
+    """Chép loại, năm sang payload Qdrant. Gửi lại khi Qdrant quá tải (hết thời gian chờ); chạy lại nhiều lần không sao."""
+    for doc in docs:
+        for left in range(attempts - 1, -1, -1):
+            try:
+                vector.set_doc_payload(doc.doc_id, {"loai_vb": doc.loai_vb, "nam": doc.nam})
+                break
+            except Exception:
+                if not left:
+                    raise
+                time.sleep(5)
+    return len(docs)
+
+
+def fix_metadata(store, docs: Sequence[DocRecord], md_dir: Path, write: bool = True) -> Tuple[Counter, List[DocRecord]]:
+    """Sửa số hiệu, ngày, loại theo src.indexing.metadata; trả (thống kê, văn bản đã đổi). Văn bản không còn Markdown gốc thì bỏ qua:
+    thiếu trang đầu thì không phân biệt được số gõ máy với chữ viết tay."""
+    manual = metadata.load_manual(Path(__file__).resolve().parents[2] / "config/metadata/sua_tay.csv")
+    sources = {str(read_frontmatter(p).get("md5_hash") or "").lower(): p for p in sorted(md_dir.glob("*.md"))} if md_dir.is_dir() else {}
+    fixes: Dict[str, list] = {}
+    changed: List[DocRecord] = []
+    for doc in docs:
+        path = sources.get(doc.doc_id)
+        if path is None:
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        signed = metadata.signing_dates(Path(doc.source_path)) if doc.source_file.lower().endswith(".pdf") else []
+        ev = metadata.Evidence(doc.source_file, metadata.head_lines(text), signed, metadata.first_page_typed(text))
+        rows = metadata.resolve(doc.so_hieu, doc.ngay_ban_hanh, doc.loai_vb, ev, manual=manual.get(doc.doc_id))
+        if not rows:
+            continue
+        fixes[doc.doc_id] = rows
+        new = replace(doc, **{f.truong: f.moi for f in rows})
+        if new.ngay_ban_hanh:
+            new.nam = int(new.ngay_ban_hanh[:4])
+        elif doc.ngay_ban_hanh:
+            new.nam = None
+        changed.append(new)
+        if not write:
+            continue
+        identity = any(f.truong != "loai_vb" for f in rows)      # chỉ thêm loại: giữ dòng ngữ cảnh khớp với vector đã tạo
+        store.update_metadata(new, (StructuredChunker.context_line(doc), StructuredChunker.context_line(new)) if identity else ("", ""))
+        store.set_doc_fields(doc.doc_id, [DocField("sua_metadata", "; ".join(f.truong for f in rows), NGUON_LUAT, None, "", RULES_VERSION,
+                                                   "; ".join(f"{f.truong}: {f.cu or '(trống)'} → {f.moi or '(trống)'} [{f.nguon}]" for f in rows))])
+    return Counter({" | ".join(k): n for k, n in metadata.summary(fixes).items()}), changed
 
 
 # ====================================================================== chạy luật
@@ -854,7 +905,9 @@ def main(argv=None) -> int:
     s.add_argument("--results", type=Path, default=None, help="Thư mục pages_routed.csv (mặc định CORPUS_RESULTS_DIR)")
     s.add_argument("--labels-file", type=Path, default=None, help="File duyệt nhãn để ghi gợi ý AI (cột phong_goi_y)")
     sub.add_parser("thong-ke")
-    sub.add_parser("bo-sung", help="Tính lại tỷ lệ đọc được và kỳ văn bản cho cả kho (nhanh, không gọi API)")
+    s = sub.add_parser("bo-sung", help="Sửa số hiệu, ngày, loại rồi tính lại tỷ lệ đọc được và kỳ văn bản cho cả kho (không gọi API)")
+    s.add_argument("--dir", type=Path, default=Path("data/corpus_md"), help="Thư mục Markdown đã dùng để lập chỉ mục")
+    s.add_argument("--thu", action="store_true", help="Chỉ đếm các sửa đổi số hiệu, ngày, loại, không ghi")
     s = sub.add_parser("xuat-kiem-tra")
     s.add_argument("--out", type=Path, default=None)
     s = sub.add_parser("tinh-lai-ai", help="Áp lại bộ đọc kết quả lên phản hồi AI đã lưu (không gọi API)")
@@ -900,7 +953,23 @@ def main(argv=None) -> int:
     all_docs = docs
     if args.cmd == "bo-sung":
         ledger = LedgerQuality.load(settings.ingestion.state_db_path.with_name("vlm_ledger.db"), settings.vlm.max_tokens)
-        print("Kết quả:", dict(refresh_fields(rt.store, docs, RoutingTable.load(Path(settings.agent.enrich_results_dir)), ledger)))
+        counts, changed = fix_metadata(rt.store, docs, args.dir, write=not args.thu)
+        print(f"Sửa số hiệu, ngày, loại: {len(changed)} văn bản")
+        for name, n in sorted(counts.items()):
+            print(f"  {name}: {n}")
+        if args.thu:
+            return 0
+        docs, _ = rt.store.list_documents(Filters(), limit=1_000_000)
+        routing = RoutingTable.load(Path(settings.agent.enrich_results_dir))
+        # mọi văn bản từng sửa, không chỉ lượt này: lượt trước đứt giữa chừng thì lượt sau bù đủ payload và luật
+        fixed = rt.store.doc_fields([d.doc_id for d in docs], ["sua_metadata"])
+        touched = [d for d in docs if fixed[d.doc_id]]
+        if rt.vector is not None:
+            print("Chép sang Qdrant:", sync_metadata_payload(rt.vector, touched))
+        # hiệu lực "kể từ ngày ký" và quan hệ phụ thuộc ngày, số hiệu vừa sửa
+        dated = [d for d in touched if re.search("ngay|so_hieu", fixed[d.doc_id]["sua_metadata"].gia_tri)]
+        print("Luật:", run_rules(rt.store, dated, routing, ledger, rt.vector, all_docs=docs))
+        print("Kết quả:", dict(refresh_fields(rt.store, docs, routing, ledger)))
         return 0
     if args.doc:
         docs = [d for d in docs if d.doc_id == args.doc.lower()]

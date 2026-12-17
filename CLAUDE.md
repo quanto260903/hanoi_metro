@@ -162,6 +162,12 @@ Câu hỏi "văn bản … về giao việc" (không có chữ "nhiệm vụ") v
   báo cáo theo kỳ, đúng văn bản ở vị trí 1: 3 → 14, trong 3 vị trí đầu: 7 → 17; 638 câu khác không đổi đáng kể. Sau khi nạp hoặc
   đọc bù văn bản PHẢI chạy `python -m src.indexing.enrich bo-sung` (không gọi API): tính lại kỳ và tỷ lệ đọc được; bỏ bước này
   thì cảnh báo "đọc kém" sai (17/12: 817 văn bản, thật ra chỉ 4).
+- `bo-sung` còn sửa số hiệu, ngày, loại (`src/indexing/metadata.py`, cần `data/corpus_md` và PDF gốc; `--thu` chỉ đếm): số và
+  ngày đóng thành dòng rời, ngày ký số, tên file. Chữ gõ máy thắng tên file, chữ viết tay trên trang scan thì tên file thắng
+  (đã xem ảnh 28 văn bản, 17/12). Giá trị đã mở bản gốc xác nhận ghi vào `config/metadata/sua_tay.csv`, thắng mọi quy tắc. Dấu vết
+  cũ → mới ở trường `sua_metadata`. Chạy lại `src.cli index` làm mất các sửa đổi này → phải chạy `bo-sung` sau đó. Chép sang
+  Qdrant mất ~10 phút; đứt giữa chừng thì chạy lại. Loại mới: TLKT (tài liệu kỹ thuật), QTr, STAY, TCh, PL – thêm loại thì
+  thêm vào `KNOWN_TYPES` (`query.py`), không thì bị liệt kê như công văn.
 - Câu liệt kê (`SearchEngine.listing`): chỉ khi từ liệt kê đi với loại văn bản ("liệt kê các nhà ga" → LLM). Lọc cứng loại, kỳ,
   đơn vị ("của X" = X ban hành/chủ trì); chủ đề so với số hiệu, trích yếu, tên file rồi mới tới phần đầu nội dung. Luôn kèm
   ghi chú điều kiện đã áp dụng và số văn bản thiếu loại/ngày. Công văn gồm cả mã cơ quan trong `loai_vb` (SXD, VP…).
