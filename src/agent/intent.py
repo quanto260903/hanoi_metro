@@ -150,6 +150,25 @@ _ADVISE = re.compile(r"\b(?:tu van|can cu(?: phap ly)?|co so phap ly|theo (?:lua
                      r"luat (?:nao|gi|ra sao|the nao|lieu|liec)|thu tuc|trinh tu|phai lam gi|can lam gi|nhung gi)\b")
 
 
+# AGENT_ROUTE=wide: câu nhắc tới kiến thức bên ngoài → giao agent tự chọn kho / web (bản test, 17/12)
+_STANDARD_CODE = re.compile(r"\b(?:iec|en|iso|ieee|uic|astm|tcvn|qcvn|nfpa|bs|din|ansi|jis|gb|ul|itu|etsi|csa)"
+                            r"[ /-]?\d{2,}")
+_OUTSIDE = re.compile(r"\b(?:tieu chuan|quy chuan|luat|nghi dinh|thong tu|nghi quyet|van ban phap luat|"
+                      r"gia thi truong|bao gia|gia (?:ca|ban|tham khao|hien nay|bao nhieu)|thi truong|xu huong|"
+                      r"cong nghe (?:moi|hien dai|tien tien)|the gioi|quoc te|nuoc ngoai|cac nuoc|nhat ban|han quoc|"
+                      r"trung quoc|chau au|singapore|dong nam a|asean|chau a|khu vuc|mot so nuoc|nuoc khac|"
+                      r"kinh nghiem (?:cua |o |tai )?(?:cac|nuoc|quoc)|tin tuc|suat dau tu|chi phi (?:dau tu|xay dung) "
+                      r"(?:tren|moi|1) ?km|tim ky|tra cuu ky|tim hieu ky|nghien cuu|tong hop (?:cac )?nguon|"
+                      r"hien hanh|nha san xuat|nha cung cap|hang san xuat|metro (?:cac|o|tai)|"
+                      r"duong sat do thi (?:cac|o|tai|tren)|cbtc|goa ?[1-4]|tri tue nhan tao|chuyen doi so)\b")
+
+
+def needs_web(text: str) -> bool:
+    """Câu có thể cần nguồn ngoài kho: văn bản pháp luật, mã tiêu chuẩn, giá – thị trường, công nghệ, nước ngoài, tin mới."""
+    words = fold(text or "")
+    return bool(needs_agent(text) or _STANDARD_CODE.search(words) or _OUTSIDE.search(words + " "))
+
+
 def needs_agent(text: str) -> bool:
     """Câu cần vừa tra kho nội bộ vừa tra văn bản pháp luật bên ngoài: nhắc tới văn bản pháp luật (thông tư, nghị định,
     luật, QCVN…) hoặc đấu thầu KÈM ý so sánh / đối chiếu / kiểm tra hiệu lực / nhờ tư vấn, hỏi căn cứ, thủ tục; hoặc nói

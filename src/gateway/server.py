@@ -40,7 +40,7 @@ from src.access.registration import CHO_DUYET, COMMANDS, Registrations, handle_c
 from src.agent.assistant import DocumentAssistant, Plan
 from src.agent.draft import build_docx, file_name
 from src.agent.errors import user_message
-from src.agent.intent import TOM_TAT, TRA_CUU, detect, draft_topic, is_revision, needs_agent
+from src.agent.intent import TOM_TAT, TRA_CUU, detect, draft_topic, is_revision, needs_agent, needs_web
 from src.agent.revise import parse_draft
 from src.agent.prompts import OUT_OF_SCOPE_REPLY
 from src.agent.relations import REFERS_BACK
@@ -317,10 +317,21 @@ def _dispatch(assistant: DocumentAssistant, model: str, feature: str, turns: Lis
         routed = _routed(assistant, turns, filters, features)
         if routed is not None:
             return routed
-    if model == "hanoi-metro-hoi-dap" and assistant.agent_ready and needs_agent(text):
+    wide = _wide(assistant, model)
+    if model == "hanoi-metro-hoi-dap" and assistant.agent_ready and (needs_web(text) if wide else needs_agent(text)):
         return _agent(assistant, turns, filters, user)
-    return assistant.plan_ask(text, filters, history=history_text(turns), search_query=search_query_for(turns),
+    plan = assistant.plan_ask(text, filters, history=history_text(turns), search_query=search_query_for(turns),
                               prior_docs=prior_documents(turns))
+    if wide and plan.direct and (plan.direct == OUT_OF_SCOPE_REPLY or plan.direct.startswith("Không tìm thấy tài liệu nội bộ")):
+        # AGENT_ROUTE=wide: câu ngoài phạm vi KHO (hoặc kho không có gì) chưa chắc ngoài phạm vi công việc (kiến thức
+        # chuyên môn, kỹ năng…): để agent tự xét – nó tra web, hoặc tự đáp câu từ chối với câu giải trí / riêng tư
+        return assistant.plan_agent(text, filters, history=history_text(turns), user=user)
+    return plan
+
+
+def _wide(assistant: DocumentAssistant, model: str) -> bool:
+    return (model == "hanoi-metro-hoi-dap" and assistant.agent_ready and assistant.web is not None
+            and getattr(assistant.cfg, "agent_route", "rules") == "wide")
 
 
 def _revision(assistant: DocumentAssistant, model: str, turns: List[Turn], filters: Optional[Filters],
@@ -366,7 +377,8 @@ def _agent(assistant: DocumentAssistant, turns: List[Turn], filters: Optional[Fi
     """Câu so sánh với văn bản pháp luật bên ngoài → vòng lặp agent (src/agent/loop.py). Câu ngoài phạm vi kho vẫn bị từ
     chối trước, không gọi LLM; công cụ nội bộ luôn mang filters của người hỏi."""
     text = turns[-1].text
-    if assistant.scope is not None and not extract_codes(text) and not assistant.scope.inside(text):
+    wide = getattr(assistant.cfg, "agent_route", "rules") == "wide" and assistant.web is not None
+    if not wide and assistant.scope is not None and not extract_codes(text) and not assistant.scope.inside(text):
         return Plan(direct=OUT_OF_SCOPE_REPLY)
     return assistant.plan_agent(text, filters, history=history_text(turns), user=user)
 
