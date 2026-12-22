@@ -84,6 +84,14 @@ def format_pages(pages: Sequence[int]) -> str:
     return ", ".join(out)
 
 
+def doc_facts(doc: DocRecord) -> str:
+    """Thông tin văn bản lấy từ chỉ mục (người ký nằm cuối văn bản, đoạn tìm được thường là trang 1): gắn một lần cho mỗi
+    văn bản để câu "ai ký", "cơ quan nào ban hành" trả lời được mà không cần đoạn chứa chữ ký."""
+    rows = [("Cơ quan ban hành", " – ".join(dict.fromkeys(x for x in (doc.co_quan, doc.don_vi) if x))),
+            ("Người ký", doc.nguoi_ky), ("Trích yếu", " ".join((doc.trich_yeu or "").split())[:300])]
+    return "".join(f"\n{k}: {v}" for k, v in rows if v)
+
+
 def build_context(evidence: Sequence[Evidence], budget_tokens: int, start: int = 1) -> Tuple[str, List[Source]]:
     """
     Đánh số [n] theo VĂN BẢN: nhiều đoạn của cùng một văn bản (vd. mục 4, 5, 6 của một quyết định) dùng chung một số,
@@ -94,6 +102,7 @@ def build_context(evidence: Sequence[Evidence], budget_tokens: int, start: int =
     sources: List[Source] = []
     by_doc: Dict[str, Tuple[Source, set]] = {}
     used_parents = set()
+    described: set = set()
     used = 0
     for ev in evidence:
         if ev.parent and ev.parent.parent_id not in used_parents and approx_tokens(ev.parent.text) <= budget_tokens // 2:
@@ -120,7 +129,10 @@ def build_context(evidence: Sequence[Evidence], budget_tokens: int, start: int =
                          anchor=ev.pages)
             by_doc[ev.doc.doc_id] = (src, set(span))
             sources.append(src)
-        parts.append(f"[{src.n}] {ev.citation}\nBan hành: {_fmt_date(ev.doc.ngay_ban_hanh or '') or 'không rõ ngày'}\n{ev.chunk.context}\n{body}")
+        facts = "" if ev.doc.doc_id in described else doc_facts(ev.doc)
+        described.add(ev.doc.doc_id)
+        parts.append(f"[{src.n}] {ev.citation}\nBan hành: {_fmt_date(ev.doc.ngay_ban_hanh or '') or 'không rõ ngày'}"
+                     f"{facts}\n{ev.chunk.context}\n{body}")
         used += cost
     return "\n\n---\n\n".join(parts), sources
 

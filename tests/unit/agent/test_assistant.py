@@ -109,3 +109,20 @@ def test_passages_of_one_document_share_one_source_number():
     assert sources[0].anchor == "3"  # liên kết mở trang của đoạn xếp hạng cao nhất, không phải trang nhỏ nhất
     assert context.count("[1] ") == 3 and context.count("[2] ") == 1
     assert format_pages([5, 2, 3, 9]) == "2–3, 5, 9"
+
+
+def test_context_carries_signer_once_per_document():
+    from src.agent.assistant import build_context
+    from src.indexing.models import Chunk, DocRecord
+    from src.retrieval.engine import Evidence
+    doc = DocRecord("d" * 32, "CV 247.pdf", "x", "CV", 3, so_hieu="247/CV-ĐSHN", nguoi_ky="Lê Bằng An",
+                    co_quan="Công ty TNHH MTV Đường sắt Hà Nội", trich_yeu="Thi công khớp nối  ga Chùa Hà")
+    bare = DocRecord("e" * 32, "CV 916.pdf", "y", "CV", 2)
+
+    def ev(d, seq):
+        c = Chunk(f"{d.doc_id}-{seq}", d.doc_id, f"{d.doc_id}-p{seq}", seq, seq, seq, "", "", f"Mục {seq}", f"Mục {seq}")
+        return Evidence(0, 1.0, c, d)
+
+    context, _ = build_context([ev(doc, 1), ev(bare, 1), ev(doc, 2)], 6000)
+    assert context.count("Người ký: Lê Bằng An") == 1 and "Trích yếu: Thi công khớp nối ga Chùa Hà" in context
+    assert context.count("Người ký:") == 1          # văn bản không có thông tin thì không thêm dòng trống

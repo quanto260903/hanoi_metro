@@ -21,6 +21,8 @@ SOON_DAYS = 7
 _RX_MONTH = re.compile(r"\bthang\s*(\d{1,2})(?:\s*(?:nam|/|-)\s*(\d{4}))?\b")
 _RX_MONTH_REL = re.compile(r"\bthang\s+(nay|truoc|vua roi)\b")
 _RX_YEAR = re.compile(r"\bnam\s*(\d{4})\b")
+_RX_DOC_NUMBER = re.compile(r"\d+\s*/\s*[a-z]")                       # "2438/TB-ĐSHN" (đã bỏ dấu, chữ thường)
+_RX_PERSON = re.compile(r"\b(nhan su|can bo|nhan vien|thanh vien|ca nhan|tung nguoi|tung dong chi)\b")
 _RX_DOC_ASK = re.compile(r"\b(van ban|tai lieu|cong van|quyet dinh|thong bao|ho so)\b")
 
 
@@ -67,6 +69,10 @@ def parse_task_question(text: str, resolve_units, today: Optional[date] = None) 
         return None
     if _RX_DOC_ASK.search(f) and not re.search(r"\bnhiem vu\b", f):
         return None          # "văn bản của phòng X về giao việc…" hỏi văn bản, không hỏi danh sách nhiệm vụ
+    if _RX_DOC_NUMBER.search(f):
+        return None          # "Thông báo 2438/TB-ĐSHN giao nhiệm vụ gì?": hỏi nội dung một văn bản cụ thể
+    if _RX_PERSON.search(f):
+        return None          # "phân công nhiệm vụ cho nhân sự phòng X": phân công nội bộ từng người, nằm trong văn bản
     today = today or date.today()
     q = TaskQuery(units=list(dict.fromkeys(resolve_units(text))), today=today)
     q.due = "qua_han" if _RX_OVERDUE.search(f) else ("sap_den_han" if _RX_SOON.search(f) else "")

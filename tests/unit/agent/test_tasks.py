@@ -96,3 +96,9 @@ def test_due_status_and_overdue_questions(store):
     st = _tasks_store(store)
     over, n = st.tasks_query(Filters(), ["KHDA"], "", han_from="0000-01-01", han_to="2026-10-08")
     assert n == 1 and over[0].han == "2026-10-08"                      # nhiệm vụ không có ngày hạn không bị tính
+
+
+def test_document_questions_are_not_task_lists():
+    assert parse_task_question("Thông báo 2438/TB-ĐSHN giao nhiệm vụ gì?", _units, TODAY) is None
+    assert parse_task_question("Phân công nhiệm vụ cho nhân sự Phòng An toàn – Chất lượng", _units, TODAY) is None
+    assert parse_task_question("Nhiệm vụ được giao cho phòng kế hoạch dự án tháng 10 là gì", _units, TODAY) is not None
