@@ -15,10 +15,11 @@ from itertools import zip_longest
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple, Union
 
 from src.indexing.models import Chunk, DocRecord, ParentSection
-from src.retrieval.query import LOAI_NAMES, keyword_groups, listing_keywords, parse_query, type_codes
+from src.retrieval.query import LOAI_NAMES, keyword_groups, listing_keywords, listing_sender, parse_query, type_codes
 from src.retrieval.recency import newest_first
 from src.store.base import DocumentStore, Filters, ParsedQuery, Ranked, SearchBranch, access_allows
 from src.text.abbrev import AbbreviationDictionary
+from src.text.codes import normalize_code
 from src.text.normalize import fold
 from src.text.period import PLAN, Period, is_plan
 
@@ -89,12 +90,53 @@ class Evidence:
         }
 
 
+OPENING_SEQ = 6                # số đoạn đầu coi là phần nói văn bản đó VỀ việc gì (tiêu đề, trích yếu, tên gói thầu)
+NEAR_SHOWN = 20
+# "Báo cáo…" gửi ra ngoài thường mang số công văn ("03/CV-ĐSHN V/v báo cáo kết quả…"): nhận theo chữ đầu trích yếu
+TYPE_BY_SUBJECT = {"BC": "bao cao", "KH": "ke hoach"}
+
+
+@dataclass
+class Listing:
+    docs: List[DocRecord]                                  # khớp ở số hiệu, trích yếu, tên file (đã gộp bản trùng)
+    total: int
+    notes: List[str] = field(default_factory=list)
+    near: List[DocRecord] = field(default_factory=list)    # chủ đề chỉ xuất hiện ở phần đầu nội dung: cần người hỏi xem lại
+    topic: str = ""
+
+
+def topic_phrases(words: str) -> List[str]:
+    """Chủ đề → các cụm phải cùng nằm trong một đoạn: ngắn thì giữ thứ tự từng cặp từ, dài thì từng từ (từ dừng đã bị bỏ nên
+    cặp từ không còn liền nhau như trong văn bản)."""
+    terms = words.split()
+    if not terms or (len(terms) == 1 and len(terms[0]) < 4):
+        return []
+    return [" ".join(terms[i:i + 2]) for i in range(0, len(terms), 2)] if len(terms) <= 3 else terms
+
+
+def merge_copies(docs: Sequence[DocRecord]) -> Tuple[List[DocRecord], int]:
+    """Bản scan, bản ký, bản màu của cùng một văn bản (cùng số hiệu, cùng ngày) tính là một → (văn bản, số bản đã gộp)."""
+    out: List[DocRecord] = []
+    at: Dict[Tuple[str, str], int] = {}
+    for d in docs:
+        key = (normalize_code(d.so_hieu), d.ngay_ban_hanh) if d.so_hieu and d.ngay_ban_hanh else None
+        if key is None or key not in at:
+            if key is not None:
+                at[key] = len(out)
+            out.append(d)
+        elif not out[at[key]].trich_yeu and d.trich_yeu:   # giữ bản có trích yếu để người đọc biết văn bản về việc gì
+            out[at[key]] = d
+    return out, len(docs) - len(out)
+
+
 @dataclass
 class SearchResult:
     query: ParsedQuery
     evidence: List[Evidence]
     listing: Optional[Tuple[List[DocRecord], int]] = None
     listing_notes: List[str] = field(default_factory=list)  # điều kiện đã áp dụng, phần có thể thiếu
+    listing_near: List[DocRecord] = field(default_factory=list)
+    listing_topic: str = ""
     degraded: List[str] = field(default_factory=list)     # nhánh bị lỗi (kết quả chỉ từ nhánh còn lại)
     latency_ms: float = 0.0
     map_scope: Optional[object] = None                    # src.map.lookup.MapScope: bản đồ đã chỉ hướng tìm
@@ -150,10 +192,15 @@ class SearchEngine:
 
     def listing(self, q: ParsedQuery, filters: Optional[Filters] = None, limit: int = 200,
                 scope=None) -> Tuple[List[DocRecord], int, List[str]]:
+        found = self.listing_full(q, filters, limit, scope)
+        return found.docs, found.total, found.notes
+
+    def listing_full(self, q: ParsedQuery, filters: Optional[Filters] = None, limit: int = 200, scope=None) -> Listing:
         """
         Liệt kê theo loại văn bản được hỏi, thời gian, hướng đi/đến, đơn vị (bản đồ) và từ khóa chủ đề → (văn bản, tổng, ghi
         chú). Ghi chú nêu điều kiện đã áp dụng để người hỏi thấy ngay khi hệ thống hiểu lệch. Không văn bản nào đủ từ khóa →
-        tìm cụm từ ở phần đầu nội dung và nói rõ, rồi mới kết luận "không có".
+        tìm cụm từ ở phần đầu nội dung và nói rõ, rồi mới kết luận "không có". Có văn bản khớp thì vẫn tìm thêm trong nội dung
+        (near): trích yếu nhiều quyết định chỉ ghi "Phê duyệt kết quả chỉ định thầu", tên gói thầu nằm ở thân văn bản.
         """
         f = replace(filters or Filters())
         said: List[str] = []
@@ -180,12 +227,20 @@ class SearchEngine:
             within = replace(f, doc_ids=sorted(ids if f.doc_ids is None else ids & set(f.doc_ids)) or ["__khong_co__"])
             left = strip_matched(keyword, sorted({w for h in hits for w in h.matched.split()}))
             attempts.append((within, left, [f"liên quan {'; '.join(dict.fromkeys(h.entity.ten_chuan for h in hits))}"]))
+        sender = listing_sender(q)
+        issued = self.store.docs_issued_by(keyword_groups(sender, q)) if sender and hasattr(self.store, "docs_issued_by") else set()
+        if issued:
+            within = replace(f, doc_ids=sorted(issued if f.doc_ids is None else issued & set(f.doc_ids)) or ["__khong_co__"])
+            names = set(sender.split())
+            attempts.insert(0, (within, " ".join(w for w in keyword.split() if w not in names), [f"nơi gửi “{sender}”"]))
         attempts.append((f, keyword, []))     # tên thực thể không ra văn bản nào: coi nó là từ khóa thường
         notes: List[str] = []
         for where, words, extra in attempts:
             groups = keyword_groups(words, q)
             f, conditions = where, said + extra
             docs = self._list_period(f, groups, period, q)
+            if asked:
+                docs = self._add_by_subject(docs, f, asked, groups, period, q)
             if not docs and groups:
                 docs = self._opening_listing(f, words, period, q)
                 if docs:
@@ -205,7 +260,53 @@ class SearchEngine:
         if missing:
             notes.append(f"Danh sách có thể thiếu: còn {missing} văn bản chưa xác định được loại hoặc ngày ban hành nhưng khớp "
                          "các điều kiện còn lại.")
-        return docs[:limit], len(docs), notes
+        docs, merged = merge_copies(docs)
+        near, later = self._mentions(f, words, period, q, docs) if docs and groups else ([], 0)
+        if merged:
+            notes.append(f"Đã gộp {merged} bản trùng (cùng số hiệu, cùng ngày).")
+        if len(near) > NEAR_SHOWN:                # chủ đề quá phổ biến trong nội dung: kê ra chỉ làm loãng danh sách
+            later, near = later + len(near), []
+        if later:
+            notes.append(f"Còn {later} văn bản cùng điều kiện chỉ nhắc “{words}” trong nội dung, không đưa vào danh sách.")
+        return Listing(docs[:limit], len(docs), notes, near, words)
+
+    @staticmethod
+    def year_filters(q: ParsedQuery, filters: Optional[Filters]) -> Filters:
+        """Bản sao Filters của người hỏi, thêm năm nêu trong câu (nếu họ chưa lọc theo năm)."""
+        f = replace(filters or Filters())
+        if q.years and not (f.year_from or f.year_to):
+            f.year_from, f.year_to = min(q.years), max(q.years)
+        return f
+
+    def _add_by_subject(self, docs: List[DocRecord], f: Filters, asked: Sequence[str], groups, period, q) -> List[DocRecord]:
+        """Thêm văn bản mang loại khác nhưng trích yếu mở đầu bằng loại được hỏi (xem TYPE_BY_SUBJECT)."""
+        heads = tuple(TYPE_BY_SUBJECT[t] for t in asked if t in TYPE_BY_SUBJECT)
+        if not heads:
+            return docs
+        have = {d.doc_id for d in docs}
+        more = [d for d in self._list_period(replace(f, loai_vb=None), groups, period, q)
+                if d.doc_id not in have and fold(d.trich_yeu or "").lstrip(" *#").startswith(heads)]
+        return sorted([*docs, *more], key=lambda d: (not d.ngay_ban_hanh, d.ngay_ban_hanh or "", d.source_file)) if more else docs
+
+    def _mentions(self, f: Filters, words: str, period: Optional[Period], q: ParsedQuery,
+                  docs: Sequence[DocRecord]) -> Tuple[List[DocRecord], int]:
+        """Văn bản cùng điều kiện (loại, thời gian, quyền) nhắc chủ đề trong nội dung nhưng chưa có trong docs →
+        (nhắc ở phần đầu, số văn bản chỉ nhắc ở phần sau)."""
+        phrases = topic_phrases(words)
+        if not phrases or not hasattr(self.store, "docs_mentioning"):
+            return [], 0
+        have = {d.doc_id for d in docs} | {(normalize_code(d.so_hieu), d.ngay_ban_hanh) for d in docs if d.so_hieu}
+
+        def fresh(ids: Set[str]) -> List[DocRecord]:
+            if f.doc_ids is not None:
+                ids = ids & set(f.doc_ids)
+            if not ids:
+                return []
+            found = merge_copies(self._list_period(replace(f, doc_ids=sorted(ids)), (), period, q))[0]
+            return [d for d in found if d.doc_id not in have and (normalize_code(d.so_hieu or ""), d.ngay_ban_hanh) not in have]
+
+        near = fresh(self.store.docs_mentioning(phrases, OPENING_SEQ))
+        return near, max(0, len(fresh(self.store.docs_mentioning(phrases))) - len(near))
 
     def _listing_scope(self, q: ParsedQuery, scope) -> Tuple[Set[str], List[Any]]:
         """Phạm vi đơn vị khi liệt kê → (doc_id, thực thể đã dùng). "Báo cáo CỦA Xí nghiệp 3.1" chỉ lấy văn bản đơn vị đó ban
@@ -247,7 +348,7 @@ class SearchEngine:
         """Chủ đề không có ở tên file / trích yếu ("thông báo kết luận giao ban"): tìm văn bản có đủ từng cặp từ của chủ đề ở
         phần đầu nội dung."""
         terms = words.split()
-        if len(terms) < 2 or not hasattr(self.store, "docs_opening_with"):
+        if not terms or (len(terms) == 1 and len(terms[0]) < 4) or not hasattr(self.store, "docs_opening_with"):
             return []
         pairs = [" ".join(terms[i:i + 2]) for i in range(0, len(terms), 2)]
         found = self.store.docs_opening_with(pairs)
@@ -323,11 +424,10 @@ class SearchEngine:
             if i <= self.cfg.parent_expand:
                 ev.parent = parents.get(ev.chunk.parent_id)
 
-        listing, notes = None, []
-        if q.listing:
-            docs, total, notes = self.listing(q, f, scope=scope)
-            listing = (docs, total)
-        return SearchResult(q, top, listing, notes, degraded, (time.perf_counter() - started) * 1000, scope)
+        found = self.listing_full(q, f, scope=scope) if q.listing or q.listing_soft else None
+        return SearchResult(q, top, (found.docs, found.total) if found else None, found.notes if found else [], degraded=degraded,
+                            latency_ms=(time.perf_counter() - started) * 1000, map_scope=scope,
+                            listing_near=found.near if found else [], listing_topic=found.topic if found else "")
 
     def _retrieve(self, q: ParsedQuery, f: Filters, k: int, branches: Optional[Sequence[str]],
                   scope) -> Tuple[List[Evidence], List[str]]:

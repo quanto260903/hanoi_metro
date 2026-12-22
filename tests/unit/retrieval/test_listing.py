@@ -106,3 +106,56 @@ def test_search_puts_document_of_asked_period_first(engine):
 def test_period_preference_respects_access(engine):
     found = engine.search("Kết quả hoạt động tháng 8/2026", Filters(access=AccessScope(phong=frozenset({"BDH"})))).evidence
     assert all(int(ev.doc.doc_id) == 2 for ev in found)
+
+
+@pytest.fixture
+def senders(engine):
+    base = DocRecord(doc_id="", source_file="", source_path="", title="", total_pages=1)
+
+    def put(n, text="Nội dung.", phong="XN3", **kw):
+        doc = replace(base, doc_id=f"{n:032d}", source_file=f"{n}.pdf", title=f"{n}", nam=2026, **kw)
+        pid = f"{doc.doc_id}:p0"
+        engine.store.upsert_document(doc, [ParentSection(pid, doc.doc_id, "", text, 1, 1)], [Chunk(
+            chunk_id=f"{doc.doc_id}:0", doc_id=doc.doc_id, parent_id=pid, seq=0, page_from=1, page_to=1, breadcrumb="",
+            context="", text=text, search_text=text, codes=[], is_table=False, tokens=20)])
+        engine.store.set_access_labels(doc.doc_id, [phong])
+
+    put(21, so_hieu="2803/MBF.HN", loai_vb="KDVT", ngay_ban_hanh="2026-06-30", don_vi="MOBIFONE THÀNH PHỐ HÀ NỘI", trich_yeu="Hạ tầng")
+    put(22, so_hieu="4240/MBF", loai_vb="MBF", ngay_ban_hanh="2026-10-13", don_vi="MOBIFONE THÀNH PHỐ HÀ NỘI", phong="BDH")
+    put(23, so_hieu="50/CV-ĐSHN", loai_vb="CV", ngay_ban_hanh="2026-07-01", trich_yeu="Trả lời MobiFone về hạ tầng")
+    put(24, so_hieu="1927/QĐ-ĐSHN", loai_vb="QĐ", ngay_ban_hanh="2026-07-21", trich_yeu="Bảo trì phần mềm Effect")
+    put(25, so_hieu="1927/QĐ-ĐSHN", loai_vb="QĐ", ngay_ban_hanh="2026-07-21", trich_yeu="Bảo trì phần mềm Effect")
+    put(26, "Gói thầu: nâng cấp phần mềm Effect", so_hieu="704/QĐ-ĐSHN", loai_vb="QĐ", ngay_ban_hanh="2026-03-26",
+        trich_yeu="Phê duyệt kết quả chỉ định thầu")
+    put(27, "Phần mềm Effect", so_hieu="705/QĐ-ĐSHN", loai_vb="QĐ", ngay_ban_hanh="2026-03-27", phong="BDH", trich_yeu="Kết quả")
+    put(28, so_hieu="03/CV-ĐSHN", loai_vb="CV", ngay_ban_hanh="2026-01-05", trich_yeu="báo cáo kết quả công tác điều hành tháng 12")
+    return engine
+
+
+@pytest.mark.parametrize("text", ["Có bao nhiêu công văn MobiFone gửi Công ty trong năm 2026?",
+                                  "Năm 2026 MobiFone đã gửi cho Công ty những công văn nào?"])
+def test_sender_is_matched_on_issuing_body(senders, text):
+    ids, notes = _names(senders, text)
+    assert ids == [21, 22] and "nơi gửi “mobifone”" in notes
+    assert _names(senders, text, Filters(access=AccessScope(phong=frozenset({"XN3"}))))[0] == [21]
+
+
+def test_copies_are_counted_once_and_content_mentions_are_listed_apart(senders):
+    q = _parse("Danh sách các quyết định liên quan đến phần mềm Effect")
+    found = senders.listing_full(q)
+    assert [int(d.doc_id) for d in found.docs] == [24] and [int(d.doc_id) for d in found.near] == [26, 27]
+    assert any("gộp 1 bản trùng" in n for n in found.notes)
+    limited = senders.listing_full(q, Filters(access=AccessScope(phong=frozenset({"XN3"}))))
+    assert [int(d.doc_id) for d in limited.near] == [26] and not any("Còn" in n for n in limited.notes)
+
+
+def test_report_sent_as_official_letter_counts_as_report(senders):
+    assert _names(senders, "Liệt kê các báo cáo công tác điều hành hàng tháng năm 2026")[0] == [28]
+
+
+def test_questions_for_documents_without_listing_words():
+    assert _parse("Các quyết định mua sắm thiết bị văn phòng năm 2026").listing_soft
+    assert _parse("Năm 2026 MobiFone đã gửi cho Công ty những công văn nào?").listing_soft
+    for text in ("Các văn bản quy định thế nào về thời gian làm việc?", "Các quyết định năm 2026 quy định gì về thưởng?",
+                 "Quyết định nào phê duyệt gói thầu bảo trì?", "Các nhà ga của tuyến 2A"):
+        assert not _parse(text).listing_soft, text

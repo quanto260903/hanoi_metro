@@ -5,6 +5,7 @@ Nhận diện số hiệu, mã, năm, loại văn bản, ý định liệt kê v
 
 import re
 import unicodedata
+from dataclasses import replace
 from datetime import date
 from typing import List, Optional, Sequence
 
@@ -34,6 +35,12 @@ _MANY = r"(?:(?:tat ca|toan bo|cac|nhung)\s+)*"
 # Chỉ là câu liệt kê VĂN BẢN khi từ liệt kê đi với loại văn bản: "liệt kê các nhà ga", "thống kê sản lượng", "đứng đầu danh
 # sách dự thầu" là nội dung cần tìm trong văn bản
 _RX_LISTING = re.compile(rf"\b(?:(?:liet ke|danh sach|thong ke|bao nhieu)\s+{_MANY}|(?:tat ca|toan bo)\s+{_MANY}){_DOC_KINDS}\b")
+_RX_SOFT_LISTING = re.compile(rf"^(?:tat ca\s+)?(?:cac|nhung)\s+{_DOC_KINDS}\b|\b(?:cac|nhung)\s+{_DOC_KINDS}\s+nao\b")
+# hỏi NỘI DUNG của các văn bản, không phải danh sách
+_RX_CONTENT_ASK = re.compile(r"\b(?:quy dinh (?:gi|nhung gi)|noi gi|neu gi|yeu cau gi|la gi|nhu the nao|ra sao|the nao|bao nhieu|bao lau|"
+                             r"khi nao|vi sao|tai sao|so sanh|tom tat|tong hop|noi dung|khac nhau|ai (?:ky|la|phu trach|chiu))\b")
+# "MobiFone đã gửi …", "công văn của VNPT gửi …": phần đứng trước chữ gửi là nơi gửi
+_RX_SENT = re.compile(r"\b(?:da |duoc )?gui\b")
 _RX_YEAR = re.compile(r"(?<![\d/.-])((?:19|20)\d{2})(?![\d/-])")
 _RX_HUONG = re.compile(r"\b(?:cong van|van ban|cv|vb|thu)\s+(di|den|noi bo)\b")
 _HUONG = {"di": "di", "den": "den", "noi bo": "noi_bo"}
@@ -47,7 +54,8 @@ _RX_LISTING_FILLER = re.compile(
     r"\b(?:(?:hien )?(?:co )?(?:trong|o) (?:kho|he thong)(?: (?:du lieu|tai lieu|van ban))?|(?:kem )?(?:theo )?(?:so hieu|trich yeu)|"
     r"noi dung(?: chinh| tom tat| cu the)?|ngay (?:ban hanh|thang)|(?:da |duoc |moi )*(?:ban hanh|phat hanh)(?: trong| vao| tu| ngay)*|"
     r"cho toi(?: biet| xem)?|giup (?:toi|minh)|hien (?:co|nay)|tong (?:so|cong)|day du|gom nhung gi|la gi|co nhung gi|"
-    r"lien quan(?: den| toi)?|cua cong ty|(?:trong )?nam \d{4}|hay|liet ke|thong ke)\b")
+    r"lien quan(?: den| toi)?(?: viec)?|ve viec|hang (?:thang|quy|tuan)|"
+    r"(?:da )?gui(?: (?:cho|den|toi|ve))?(?: cong ty(?! (?:co phan|cp|tnhh|dau tu)))?|cua cong ty|(?:trong )?nam \d{4}|hay|liet ke|thong ke)\b")
 
 
 def asked_types(text: str) -> List[str]:
@@ -83,21 +91,32 @@ def parse_query(text: str, abbrev: AbbreviationDictionary, today: Optional[date]
         loai_vb=loai,
         years=years,
         listing=bool(_RX_LISTING.search(folded)),
+        listing_soft=bool(_RX_SOFT_LISTING.search(folded.strip())) and not _RX_CONTENT_ASK.search(folded),
         huong_vb=list(dict.fromkeys(_HUONG[m] for m in _RX_HUONG.findall(folded))),
         loai_hoi=asked_types(text),
         periods=find_periods(text, today),
     )
 
 
-def listing_keywords(q: ParsedQuery) -> str:
+def listing_sender(q: ParsedQuery) -> str:
+    """Nơi gửi nêu trong yêu cầu liệt kê: "công văn MobiFone gửi Công ty năm 2026" → "mobifone"; không nêu → rỗng."""
+    text = unicodedata.normalize("NFC", q.text)
+    m = _RX_SENT.search(fold(text))
+    if m is None or len(fold(text)) != len(text):
+        return ""
+    words = listing_keywords(replace(q, text=text[:m.start()], periods=[p for p in q.periods if p.span[1] <= m.start()])).split()
+    return "" if [fold(w) for w in words] in ([], ["cong", "ty"], ["chung", "ta"]) else " ".join(words)
+
+
+def listing_keywords(q: ParsedQuery, drop: Sequence["re.Pattern"] = ()) -> str:
     """Chủ đề còn lại của yêu cầu liệt kê sau khi bỏ từ liệt kê, loại văn bản được hỏi, thời gian, hướng đi/đến và chữ chỉ
-    cách trình bày ("kèm số hiệu và nội dung chính")."""
+    cách trình bày ("kèm số hiệu và nội dung chính"). drop: mẫu (trên chữ bỏ dấu) cần bỏ thêm."""
     text = unicodedata.normalize("NFC", q.text)
     folded = fold(text)
     if len(folded) != len(text):              # ký tự lạ làm lệch vị trí: dùng bản bỏ dấu
         text = folded
     spans = [p.span for p in q.periods]
-    for rx in (_RX_LISTING, _RX_LISTING_FILLER, _RX_HUONG, _RX_ASKED_START, _RX_ASKED_WHICH):
+    for rx in (_RX_LISTING, _RX_LISTING_FILLER, _RX_HUONG, _RX_ASKED_START, _RX_ASKED_WHICH, _RX_SOFT_LISTING, *drop):
         spans += [m.span() for m in rx.finditer(folded)]
     for m in _RX_LISTING.finditer(folded):    # "quyết định và tờ trình": phần nối tiếp cũng là loại văn bản
         pos = m.end()

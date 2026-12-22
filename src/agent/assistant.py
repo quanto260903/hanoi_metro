@@ -23,6 +23,7 @@ from src.agent.planner import QueryPlan, QueryPlanner
 from src.agent.revise import ADDED_TITLE, ParsedDraft
 from src.agent.templates import find_templates, mask_numbers, skeleton
 from src.agent.tools import WebTools
+from src.agent.totals import is_total_question, plan_total
 from src.config import AgentConfig
 from src.indexing.enrich import document_warnings
 from src.indexing.models import Chunk, DocRecord
@@ -248,10 +249,20 @@ def render_sources(body: str, sources: List[Source], title: str = "Nguồn",
     return (f"{body}\n\n{block}" if block else body), chosen
 
 
-def format_listing(docs: List[DocRecord], total: int, linker: Optional[Linker] = None) -> str:
-    """Bảng liệt kê văn bản. linker: cột File thành liên kết mở tài liệu gốc (MCP truyền vào; gateway để None)."""
+NO_LISTING = ("Không lập được danh sách: không văn bản nào khớp đủ các điều kiện trên. Kho vẫn có thể có văn bản liên quan "
+              "nhưng dùng tên gọi khác; bạn thử bỏ bớt điều kiện hoặc hỏi bằng từ khóa khác.")
+
+
+def format_listing(docs: List[DocRecord], total: int, linker: Optional[Linker] = None, near: Sequence[DocRecord] = (),
+                   topic: str = "") -> str:
+    """Bảng liệt kê văn bản. linker: cột File thành liên kết mở tài liệu gốc (MCP truyền vào; gateway để None).
+    near: văn bản chỉ nhắc chủ đề trong nội dung – bảng riêng, để số đếm không lẫn hai mức chắc chắn."""
     if not docs:
-        return "Không có văn bản nào khớp điều kiện."
+        return NO_LISTING
+    if near:
+        return (f"**{total} văn bản khớp ở số hiệu, trích yếu hoặc tên file**\n\n{format_listing(docs, total, linker)}\n\n"
+                f"**Thêm {len(near)} văn bản nhắc “{topic}” trong nội dung** (nên mở ra xem có đúng ý bạn không)\n\n"
+                f"{format_listing(list(near), len(near), linker)}")
     rows = ["| STT | Số hiệu | Ngày | Loại | Trích yếu | File |", "|---|---|---|---|---|---|"]
     for i, d in enumerate(docs, start=1):
         subject = (d.trich_yeu or d.title).replace("|", "/")
@@ -355,8 +366,9 @@ class DocumentAssistant:
 
     def list_documents(self, query: str = "", filters: Optional[Filters] = None, limit: int = 50) -> Answer:
         q = self.engine.parse(query) if query else self.engine.parse("tất cả")
-        docs, total, notes = self.engine.listing(q, filters, limit=limit)
-        return Answer("\n\n".join([format_listing(docs, total), *(f"> {n}" for n in notes)]), notes=notes)
+        found = self.engine.listing_full(q, filters, limit=limit)
+        docs, total, notes = found.docs, found.total, found.notes
+        return Answer("\n\n".join([format_listing(docs, total, near=found.near, topic=found.topic), *(f"> {n}" for n in notes)]), notes=notes)
 
     # ------------------------------------------------------------------ nhiệm vụ được giao (src/agent/tasks.py)
     def task_query(self, question: str, follow_up: str = ""):
@@ -566,6 +578,10 @@ class DocumentAssistant:
         rel_q = self.relation_query(search_query or question, follow_up)
         if rel_q is not None:
             return self.plan_relations(rel_q, filters)
+        if is_total_question(search_query or question):
+            summed = plan_total(self, search_query or question, filters)
+            if summed is not None:
+                return summed
         # xét câu hiện tại, không xét câu đã ghép với câu trước: "thời tiết hôm nay thế nào" hỏi sau một câu tra cứu bị
         # ghép thành câu nội bộ. Câu nối tiếp ("ở trang bao nhiêu") đứng riêng thì vector không đủ nghĩa, câu sát ranh giới
         # thì điểm không đủ chắc: để LLM xét kèm lịch sử. LLM lỗi → câu nối tiếp cho qua, câu đơn theo vector.
@@ -594,9 +610,14 @@ class DocumentAssistant:
             notes[:0] = qp.notes
         if res.map_scope is not None and res.map_scope.doc_ids and not res.map_scope.too_broad:
             notes.append(f"Bản đồ thực thể: ưu tiên văn bản liên quan {res.map_scope.describe()}.")
-        if res.query.listing and res.listing:
+        if res.listing:
             docs, total = res.listing
-            return Plan(direct=format_listing(docs, total), notes=notes + res.listing_notes)
+            # hỏi danh sách mà không có chữ "liệt kê": một văn bản khớp chưa phải danh sách, trả lời từ nội dung có ích hơn
+            if total >= (1 if res.query.listing else 2) or (res.query.listing and not res.evidence):
+                direct = format_listing(docs, total, near=res.listing_near, topic=res.listing_topic)
+                return Plan(direct=direct, notes=notes + res.listing_notes)
+            notes.append("Chưa lập được danh sách đầy đủ cho câu này. Câu trả lời dựa trên các đoạn khớp nhất tìm được nên có "
+                         "thể còn thiếu văn bản.")
         if not res.evidence:
             return Plan(direct="Không tìm thấy tài liệu nội bộ nào liên quan đến câu hỏi.", notes=notes)
         context, sources = build_context(res.evidence, self.cfg.context_budget_tokens)

@@ -52,6 +52,9 @@ class ParsedQuery:
     loai_vb: List[str] = field(default_factory=list)
     years: List[int] = field(default_factory=list)
     listing: bool = False                                   # "tất cả / liệt kê / danh sách"
+    # "Các quyết định … năm 2026", "những công văn nào": hỏi danh sách nhưng không có chữ liệt kê. Chỉ trả bảng khi lập được
+    # danh sách, không thì trả lời từ nội dung như câu thường
+    listing_soft: bool = False
     huong_vb: List[str] = field(default_factory=list)       # "công văn đến", "văn bản đi"
     # loại văn bản là ĐỐI TƯỢNG được hỏi ("Báo cáo nào…", "Tìm quyết định về…"), khác loai_vb (mọi chữ loại văn bản
     # trong câu, kể cả "góp ý dự thảo hợp đồng") – hỏi đáp chỉ ưu tiên theo loai_hoi

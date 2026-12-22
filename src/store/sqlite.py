@@ -465,6 +465,35 @@ class SQLiteStore:
                     return set()
         return out or set()
 
+    def docs_mentioning(self, phrases: Sequence[str], max_seq: Optional[int] = None) -> set:
+        """doc_id các văn bản có MỘT đoạn chứa đủ các cụm đứng gần nhau (đúng thứ tự từ trong cụm). max_seq: chỉ xét mấy đoạn đầu.
+        KHÔNG lọc quyền: chỉ dùng làm phạm vi tìm."""
+        quoted = [f'"{" ".join(w)}"' for w in (re.findall(r"[0-9a-z]+", fold(p)) for p in phrases) if w]
+        if not quoted:
+            return set()
+        sql = "SELECT DISTINCT ch.doc_id FROM chunks_fts JOIN chunks ch ON ch.chunk_id = chunks_fts.chunk_id WHERE chunks_fts MATCH ?"
+        args: list = [f"NEAR({' '.join(quoted)}, {2 * len(quoted) + 4})" if len(quoted) > 1 else quoted[0]]
+        if max_seq is not None:
+            sql += " AND ch.seq < ?"
+            args.append(max_seq)
+        with self._conn() as c:
+            return {r[0] for r in c.execute(sql, args)}
+
+    def docs_issued_by(self, groups: Sequence[Sequence[str]]) -> set:
+        """doc_id các văn bản mà nơi ban hành (cơ quan, đơn vị, ký hiệu trong số hiệu) khớp MỌI nhóm từ, theo từ trọn vẹn.
+        KHÔNG lọc quyền: chỉ dùng làm phạm vi tìm."""
+        wanted = [[set(re.findall(r"[0-9a-z]+", fold(o))) for o in g if o.strip()] for g in groups]
+        if not wanted:
+            return set()
+        with self._conn() as c:
+            rows = c.execute("SELECT doc_id, so_hieu, don_vi, json_extract(meta_json, '$.co_quan') FROM documents").fetchall()
+        out = set()
+        for doc_id, *parts in rows:
+            have = set(re.findall(r"[0-9a-z]+", fold(" ".join(p or "" for p in parts))))
+            if all(any(o and o <= have for o in g) for g in wanted):
+                out.add(doc_id)
+        return out
+
     @staticmethod
     def _parts(ids: Sequence[str], size: int = 500) -> Iterator[List[str]]:
         ids = list(ids)
