@@ -22,6 +22,9 @@ from src.store.base import Entity, alias_key
 _BEFORE = (
     (re.compile(r"(?:gui|kinh gui|gui cho|gui toi|gui den|gui ve)$"), ("noi_nhan", "de_biet")),
     (re.compile(r"(?:do|ban hanh boi|cua co quan)$"), ("ban_hanh", "chu_quan")),
+    # "Văn bản của Sở Xây dựng", "công văn của Văn phòng": nơi ban hành / soạn thảo, không phải mọi văn bản nhắc tên
+    (re.compile(r"(?:van ban|cong van|quyet dinh|thong bao|bao cao|to trinh|ke hoach|giay moi|cong dien|chi thi|huong dan) cua$"),
+     ("ban_hanh", "chu_quan", "gui", "soan_thao")),
     (re.compile(r"(?:nguoi ky|ky boi|do ong|do ba)$"), ("nguoi_ky",)),
     (re.compile(r"(?:chu tri)$"), ("chu_tri",)),
     (re.compile(r"(?:phoi hop|phoi hop voi)$"), ("phoi_hop",)),
@@ -34,7 +37,7 @@ _AFTER = (
 _ROLE_TYPES = {
     "ban_hanh": ("co_quan", "don_vi"), "chu_quan": ("co_quan",), "gui": ("co_quan",),
     "noi_nhan": ("co_quan", "don_vi"), "de_biet": ("co_quan", "don_vi"), "nguoi_ky": ("nguoi",),
-    "chu_tri": ("don_vi",), "phoi_hop": ("don_vi",),
+    "chu_tri": ("don_vi",), "phoi_hop": ("don_vi",), "soan_thao": ("don_vi",),
 }
 _NOISE_TYPES = ("linh_vuc",)         # lĩnh vực chỉ nhận khi viết rõ "lĩnh vực …" (đã là cách viết duy nhất)
 _NO_SUGGEST = ("linh_vuc", "nguoi")  # không gợi ý khi hỏi lại từ lạ: lĩnh vực không viết tắt, tên người dễ đoán bậy

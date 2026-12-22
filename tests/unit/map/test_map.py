@@ -155,6 +155,10 @@ def test_role_hint_from_words_around_name(mapped):
     assert eid == "don_vi:XN3" and roles == ("noi_nhan", "de_biet")
     (eid, _, roles), = emap.resolve("Sở GTVT ban hành gì")
     assert roles[0] == "ban_hanh"
+    (eid, _, roles), = emap.resolve("Văn bản của Sở GTVT về vé tháng")   # "văn bản của X": X ban hành, không phải mọi văn bản nhắc X
+    assert roles == ("ban_hanh", "chu_quan", "gui")
+    (eid, _, roles), = emap.resolve("Công văn của Xí nghiệp Vận hành Tuyến 3")
+    assert roles == ("ban_hanh", "soan_thao")
 
 
 def _engine(store, emap: Optional[EntityMap]):
