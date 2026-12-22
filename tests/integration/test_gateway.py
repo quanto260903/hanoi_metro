@@ -371,6 +371,8 @@ def test_long_file_name_resolves_through_rename_table(tmp_path):
     links = DocumentLinks.create("bi-mat", "http://h", [tmp_path / "goc"], lambda _: False, [("D:/40GB", tmp_path / "goc")])
     assert links.local_path("D:\\40GB\\CV ĐI\\Rất dài thật dài.pdf") == (goc / "Rất dài~.pdf").resolve()
     assert links.local_path("D:/40GB/CV ĐI/khác.pdf") == (goc / "khác.pdf").resolve()      # không có trong bảng: giữ nguyên
+    from src.gateway.documents import _is_file
+    assert _is_file(goc / ("dài" * 200 + ".pdf")) is False        # tên vượt giới hạn hệ điều hành: không ném lỗi
 
 
 def test_links_disabled_without_secret_keep_plain_citations(indexed_store):

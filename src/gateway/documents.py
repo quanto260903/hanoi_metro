@@ -65,9 +65,7 @@ class DocumentLinks:
         for old, new in self.path_map:
             if src.lower() == old.lower() or src.lower().startswith(old.lower() + "/"):
                 path = (new / src[len(old):].lstrip("/")).resolve()
-                if not path.exists():
-                    path = self.renames.get(_nfc(path), path)
-                return path
+                return self.renames.get(_nfc(path), path)       # tra bảng trước: stat tên quá dài báo lỗi trên Linux
         return Path(source_path).resolve()
 
     def sign(self, doc_id: str, user: str = "", expires: int = 0) -> str:
@@ -109,7 +107,7 @@ class DocumentLinks:
         if not doc or not doc.source_path:
             return 404, None, ""
         path = self.local_path(doc.source_path)
-        if not self._allowed(path) or not path.is_file():
+        if not self._allowed(path) or not _is_file(path):
             return 404, None, ""
         return 200, path, doc.source_file or path.name
 
@@ -119,6 +117,14 @@ def _norm(path: Union[str, Path]) -> str:
 
 
 RENAME_FILE = "_ten_rut_gon.tsv"
+
+
+def _is_file(path: Path) -> bool:
+    """is_file() không ném lỗi: tên vượt giới hạn hệ điều hành (ENAMETOOLONG) coi như không có file → 404."""
+    try:
+        return path.is_file()
+    except OSError:
+        return False
 
 
 def _nfc(path: Path) -> str:
