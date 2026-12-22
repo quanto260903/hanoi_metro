@@ -79,7 +79,8 @@ class Runtime:
             config=SearchConfig(rrf_k=r.rrf_k, branch_k=r.branch_k, max_per_doc=r.max_chunks_per_doc,
                                 final_k=r.final_k, parent_expand=r.parent_expand, weights=parse_weights(r.rrf_weights),
                                 map_global_slots=r.map_global_slots, map_interleave=r.map_interleave, period_prefer=r.period_prefer,
-                                recency_prefer=r.recency_prefer, keyword_when=r.keyword_when),
+                                recency_prefer=r.recency_prefer, keyword_when=r.keyword_when,
+                                rerank_top=r.rerank_top),
             entity_map=self.entity_map,
         )
 
@@ -108,6 +109,8 @@ class Runtime:
         mode = self.settings.retrieval.rerank.lower()
         if mode == "off":
             return None
+        if mode == "llm":
+            return self._llm_reranker()
         from src.retrieval.rerank import BGEReranker
         try:
             return BGEReranker()
@@ -116,6 +119,25 @@ class Runtime:
                 raise RuntimeError(f"RERANK=on nhưng chưa cài FlagEmbedding / bge-reranker-v2-m3: {e}") from e
             logger.info(f"Không bật reranker ({e}).")
             return None
+
+    def _llm_reranker(self):
+        """RERANK=llm: chấm lại qua API OpenAI-compatible (RERANK_MODEL, mặc định mô hình LLM_MODEL_NAME, không suy luận)."""
+        from src.agent.llm import token_limit_kwargs
+        from src.retrieval.rerank import LLMReranker
+        r, llm = self.settings.retrieval, self.settings.llm
+        client = self.settings.get_llm_client()
+        model = r.rerank_model or llm.model_name
+        holder = {}
+
+        def complete(system: str, user: str) -> str:
+            resp = client.chat.completions.create(
+                model=model, messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
+                **token_limit_kwargs(llm.base_url, 400), **({"reasoning_effort": r.rerank_effort} if r.rerank_effort else {}))
+            u = getattr(resp, "usage", None)
+            holder["reranker"].last_usage = (int(u.prompt_tokens or 0), int(u.completion_tokens or 0)) if u else None
+            return resp.choices[0].message.content or ""
+        holder["reranker"] = LLMReranker(complete, max_chars=r.rerank_max_chars)
+        return holder["reranker"]
 
     @cached_property
     def blocklist(self):

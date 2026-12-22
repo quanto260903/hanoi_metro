@@ -204,8 +204,24 @@ class RetrievalConfig(BaseModel):
     parent_expand: int = Field(default_factory=lambda: int(os.getenv("SEARCH_PARENT_EXPAND", "16")))
     rerank: str = Field(
         default_factory=lambda: os.getenv("RERANK", "off"),
-        description="'off' (mặc định: trên CPU ~27 s/câu, đo 04/12), 'auto' (bật khi có bge-reranker-v2-m3 qua "
+        description="'off' (mặc định: trên CPU ~27 s/câu, đo 04/12), 'llm' (chấm lại qua API, RERANK_MODEL), 'auto' (bật khi có bge-reranker-v2-m3 qua "
                     "FlagEmbedding), 'on'"
+    )
+    rerank_model: str = Field(
+        default_factory=lambda: os.getenv("RERANK_MODEL", ""),
+        description="RERANK=llm: mô hình chấm lại (trống = LLM_MODEL_NAME)"
+    )
+    rerank_effort: str = Field(
+        default_factory=lambda: os.getenv("RERANK_EFFORT", "none"),
+        description="RERANK=llm: mức suy luận khi chấm lại (none = nhanh nhất)"
+    )
+    rerank_max_chars: int = Field(
+        default_factory=lambda: int(os.getenv("RERANK_MAX_CHARS", "700")),
+        description="RERANK=llm: số ký tự mỗi đoạn gửi đi chấm"
+    )
+    rerank_top: int = Field(
+        default_factory=lambda: int(os.getenv("RERANK_TOP", "30")),
+        description="Số đoạn ứng viên đưa vào chấm lại"
     )
     entity_map: bool = Field(
         default_factory=lambda: os.getenv("ENTITY_MAP", "on").lower() not in ("off", "0", "false"),
