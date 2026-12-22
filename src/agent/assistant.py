@@ -169,15 +169,44 @@ def _date_keys(text: str) -> set:
     return {(int(d), int(m), int(y)) for d, m, y in found}
 
 
+_MONTHS_EN = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
+              "november", "december"]
+_RX_MONTH_YEAR = re.compile(r"^(\d{1,2})/(\d{4})$")
+
+
+def _fact_variants(fact: str) -> List[str]:
+    """Cách viết khác của cùng một giá trị, để nguồn tiếng nước ngoài không bị báo nhầm là 'không thấy':
+    1,9 ↔ 1.9; 75.000 ↔ 75,000 / 75000; 12/2024 ↔ December 2024 / Dec 2024 / 2024-12 / 2024年12月."""
+    out = [fact.translate(str.maketrans(",.", ".,"))]
+    if re.fullmatch(r"\d{1,3}(?:[.,]\d{3})+", fact):
+        out.append(re.sub(r"[.,]", "", fact))
+    d = re.fullmatch(r"(\d{1,2})/(\d{1,2})/(\d{4})", fact)
+    if d and 1 <= int(d.group(2)) <= 12:
+        dd, mo, yr = int(d.group(1)), int(d.group(2)), d.group(3)
+        name = _MONTHS_EN[mo - 1]
+        out += [f"{yr}年{mo}月{dd}日", f"{yr}년 {mo}월 {dd}일", f"{yr}-{mo:02d}-{dd:02d}", f"{name} {dd}, {yr}",
+                f"{dd} {name} {yr}", f"{name[:3]} {dd}, {yr}", f"{dd} {name[:3]} {yr}", f"{mo}月{dd}日"]
+    m = _RX_MONTH_YEAR.match(fact)
+    if m and 1 <= int(m.group(1)) <= 12:
+        mo, yr = int(m.group(1)), m.group(2)
+        name = _MONTHS_EN[mo - 1]
+        out += [f"{name} {yr}", f"{name[:3]} {yr}", f"{name[:3]}. {yr}", f"{yr}-{mo:02d}", f"{yr}年{mo}月",
+                f"{yr}년 {mo}월", f"{mo:02d}/{yr}", f"{mo}.{yr}"]
+    return out
+
+
 def unsupported_facts(body: str, context: str) -> List[str]:
     """Số liệu, ngày tháng, mã trong câu trả lời mà không có trong tài liệu nguồn: dấu hiệu LLM bịa, cần người kiểm tra.
-    Ngày so theo giá trị, không theo cách viết: nguồn ghi '01-07-2018' mà câu trả lời viết '01/07/2018' là khớp."""
+    Ngày so theo giá trị, không theo cách viết: nguồn ghi '01-07-2018' mà câu trả lời viết '01/07/2018' là khớp; số và
+    tháng/năm cũng vậy (_fact_variants)."""
     text = re.sub(r"\[\d+\]", " ", body)
     compact = context.replace(" ", "")
+    lowered = compact.lower()
     dates = _date_keys(context)
     facts = dict.fromkeys(m.group(0).rstrip(".,") for m in _RX_FACT.finditer(text))
     return [f for f in facts if f not in context and f.replace(" ", "") not in compact
-            and not (_date_keys(f) and _date_keys(f) <= dates)]
+            and not (_date_keys(f) and _date_keys(f) <= dates)
+            and not any(v.replace(" ", "").lower() in lowered for v in _fact_variants(f))]
 
 
 # (doc_id, source_file, pages) → URL mở file gốc tại trang được trích; None = trích dẫn dạng chữ
@@ -636,10 +665,13 @@ class DocumentAssistant:
         used: List[str] = []
         timed = self.engine.parse(question).timed
         guard = self.outbound_guard if getattr(self.llm, "external", False) else None
+        # file_sink: gateway gắn cho từng yêu cầu (lưu file của người hỏi → liên kết ký theo người đó); không có = không tạo file
         box = Toolbox(self, filters, web=self.web, user=user, outbound=guard, doc_ids=used,
-                      result_tokens=max(500, self.cfg.context_budget_tokens // 5))
+                      result_tokens=max(500, self.cfg.context_budget_tokens // 5),
+                      files=getattr(self, "file_sink", None))
         run = AgentRun(self.llm, box, question, self.cfg.organization, history=history, max_steps=self.cfg.agent_max_steps,
                        temperature=self.cfg.temperature, outbound=guard, linker=self.linker,
+                       force_web=bool(getattr(self, "force_web", False)) and self.web is not None,
                        finish_notes=lambda ids: document_warnings(self.store, ids, self.cfg.low_read_ratio)
                        + ([] if timed else self._old_notes(ids)))
         return Plan(runner=run.stream, extra_doc_ids=used, usage=run.usage)

@@ -231,6 +231,25 @@ và phần file. `file_reply` chạy **trước** `build_plan`. Nếu nó trả 
 - PDF scan: `src/files/scan.py` (`UPLOAD_OCR=vlm`). Soát dấu mật bằng RapidOCR trên máy TRƯỚC khi gửi ảnh ra VLM đám mây.
 - Mọi lần gửi nội dung ra LLM đều đi qua `assistant._check_outbound`, truyền vào cả md5 của file gửi lên.
 
+**Tạo file Word / Excel / PDF trong khung chat** (bản test Minh Test, 21/12): công cụ agent `tao_file` (`src/agent/tools.py`) –
+LLM viết nội dung Markdown, `src/files/xuat_file.py` dựng file (Word zipfile + XML qua `draft.package_docx`, Excel openpyxl, PDF
+PyMuPDF + font `config/fonts/DejaVuSans*`). Gateway gắn `assistant.file_sink` cho từng yêu cầu (lưu vào `UploadStore` của người hỏi,
+liên kết `/tep/...` ký theo người đó); không có `FileLinks` thì agent không có công cụ này. Câu xin file (`intent.file_request`) →
+`_wants_file` → agent, kèm toàn bộ câu trả lời trước (`previous_answer`). Liên kết do `AgentRun.finish` gắn (khối "Tệp tải về",
+`loop.files_block`): tải về + "Xem trước" (tab mới; `&xem=1` → inline cho .pdf/.png/.html) + ảnh PNG đầu trang 1 hiện trong câu trả lời.
+Không dùng khối artifact của LibreChat: khung xem Sandpack cần bundler trên Internet → đen, TIME_OUT.
+
+**Nút "Web Search"** (bản test, 21/12): header `X-Tim-Web: 1` (LibreChat bản test gửi khi người dùng bật nút trong khung chat)
+→ gateway gắn `assistant.force_web` trên bản sao của yêu cầu → `_forced_web` đưa câu hỏi đáp vào agent (trừ lệnh nhanh, tin chọn
+văn bản, sửa dự thảo, nhờ tóm tắt) → `AgentRun(force_web=True)`: thêm `prompts.AGENT_FORCE_WEB`, chưa gọi `web_search` thì nhắc
+một lần (`AGENT_MUST_WEB`). Đọc web vẫn 3 bậc như thường; agent tự quyết có tìm thêm kho không.
+
+**Tìm kỹ trên web chỉ cho câu thuộc lĩnh vực công ty** (21/12): `intent.work_related` (danh mục cụm từ
+`config/scope/linh_vuc_cong_ty.txt`, đọc lại khi file đổi; hoặc câu có mã tiêu chuẩn) xét câu hỏi + các câu "Người dùng:" trong
+lịch sử. Không thuộc lĩnh vực và người hỏi không bảo tìm kỹ (`loop._RX_DEEP`) → `Toolbox.deep_allowed=False`: `web_search` hạ
+`muc_do="ky"` về tìm thường, kèm ghi chú cho AI. Không dùng `ScopeRouter` cho việc này (nó xếp luật quân sự vào trong phạm vi).
+Test: `tests/unit/files/test_xuat_file.py`.
+
 ## Bất biến và bẫy
 
 - Không bao giờ để bước nào làm mất quyền: `term_in_corpus`, tìm kiếm, liệt kê và liên kết mở file đều lọc theo

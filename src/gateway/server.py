@@ -39,8 +39,10 @@ from src.access.policy import AccessPolicy, PolicySource, Principal
 from src.access.registration import CHO_DUYET, COMMANDS, Registrations, handle_command, status_text
 from src.agent.assistant import DocumentAssistant, Plan
 from src.agent.draft import build_docx, file_name
+from src.agent.loop import strip_artifacts
 from src.agent.errors import user_message
-from src.agent.intent import TOM_TAT, TRA_CUU, detect, draft_topic, is_revision, needs_agent
+from src.agent.intent import (SOAN_THAO, TOM_TAT, TRA_CUU, detect, draft_topic, file_request, is_revision,
+                              needs_agent, needs_web)
 from src.agent.revise import parse_draft
 from src.agent.prompts import OUT_OF_SCOPE_REPLY
 from src.agent.relations import REFERS_BACK
@@ -126,7 +128,9 @@ def _text_of(content) -> str:
 
 
 def parse_turns(messages: List[dict]) -> List[Turn]:
-    return [Turn(m.get("role", ""), _text_of(m.get("content")).strip()) for m in messages if m.get("role") in ("user", "assistant")]
+    # bản xem trước file (khối artifact HTML) trong câu trả lời cũ: không phải nội dung hội thoại, bỏ trước khi dùng làm lịch sử
+    return [Turn(m.get("role", ""), strip_artifacts(_text_of(m.get("content"))).strip()) for m in messages
+            if m.get("role") in ("user", "assistant")]
 
 
 def _real_turns(turns: List[Turn]) -> List[Turn]:
@@ -313,14 +317,49 @@ def _dispatch(assistant: DocumentAssistant, model: str, feature: str, turns: Lis
     if model == "hanoi-metro-soan-thao":
         topic, kind, refs = report_args(text)
         return assistant.plan_report(topic, kind, doc_refs=refs or None, filters=filters)
+    if _wants_file(assistant, model, text):
+        return _agent(assistant, turns, filters, user)
+    if _forced_web(assistant, model, text):
+        # nút "Web Search" đang bật: mọi câu hỏi đáp (trừ nhờ tóm tắt một văn bản trong kho) vào agent, agent buộc tìm web
+        # và tự quyết có tìm thêm kho hay không. Lệnh nhanh, trả lời tin chọn văn bản, sửa tiếp dự thảo đã xử lý ở trên.
+        return _agent(assistant, turns, filters, user)
     if assistant.cfg.intent_router:
         routed = _routed(assistant, turns, filters, features)
         if routed is not None:
             return routed
-    if model == "hanoi-metro-hoi-dap" and assistant.agent_ready and needs_agent(text):
+    wide = _wide(assistant, model)
+    if model == "hanoi-metro-hoi-dap" and assistant.agent_ready and (needs_web(text) if wide else needs_agent(text)):
         return _agent(assistant, turns, filters, user)
-    return assistant.plan_ask(text, filters, history=history_text(turns), search_query=search_query_for(turns),
+    plan = assistant.plan_ask(text, filters, history=history_text(turns), search_query=search_query_for(turns),
                               prior_docs=prior_documents(turns))
+    if wide and plan.direct and (plan.direct == OUT_OF_SCOPE_REPLY or plan.direct.startswith("Không tìm thấy tài liệu nội bộ")):
+        # AGENT_ROUTE=wide: câu ngoài phạm vi KHO (hoặc kho không có gì) chưa chắc ngoài phạm vi công việc (kiến thức
+        # chuyên môn, kỹ năng…): để agent tự xét – nó tra web, hoặc tự đáp câu từ chối với câu giải trí / riêng tư
+        return assistant.plan_agent(text, filters, history=history_text(turns), user=user)
+    return plan
+
+
+def _wants_file(assistant: DocumentAssistant, model: str, text: str) -> bool:
+    """Câu nhờ tạo file Word / Excel / PDF ("làm file Excel so sánh…", "xuất câu trả lời trên ra PDF") → agent có công cụ
+    tao_file (src/files/xuat_file.py). Câu soạn tờ trình / công văn chỉ xin Word vẫn đi chức năng soạn thảo (bản Word theo
+    thể thức NĐ30 có sẵn); không có kho file tạm (file_sink) thì không đổi luồng."""
+    formats = file_request(text)
+    if formats is None or model != "hanoi-metro-hoi-dap" or not assistant.agent_ready:
+        return False
+    if getattr(assistant, "file_sink", None) is None:
+        return False
+    return not (formats <= {"docx"} and detect(text).kind == SOAN_THAO)
+
+
+def _forced_web(assistant: DocumentAssistant, model: str, text: str) -> bool:
+    if not getattr(assistant, "force_web", False) or model != "hanoi-metro-hoi-dap" or not assistant.agent_ready:
+        return False
+    return not (assistant.cfg.intent_router and detect(text).kind == TOM_TAT)
+
+
+def _wide(assistant: DocumentAssistant, model: str) -> bool:
+    return (model == "hanoi-metro-hoi-dap" and assistant.agent_ready and assistant.web is not None
+            and getattr(assistant.cfg, "agent_route", "rules") == "wide")
 
 
 def _revision(assistant: DocumentAssistant, model: str, turns: List[Turn], filters: Optional[Filters],
@@ -366,9 +405,31 @@ def _agent(assistant: DocumentAssistant, turns: List[Turn], filters: Optional[Fi
     """Câu so sánh với văn bản pháp luật bên ngoài → vòng lặp agent (src/agent/loop.py). Câu ngoài phạm vi kho vẫn bị từ
     chối trước, không gọi LLM; công cụ nội bộ luôn mang filters của người hỏi."""
     text = turns[-1].text
-    if assistant.scope is not None and not extract_codes(text) and not assistant.scope.inside(text):
+    wide = getattr(assistant.cfg, "agent_route", "rules") == "wide" and assistant.web is not None
+    forced = getattr(assistant, "force_web", False)
+    if not (wide or forced) and assistant.scope is not None and not extract_codes(text) and not assistant.scope.inside(text):
         return Plan(direct=OUT_OF_SCOPE_REPLY)
-    return assistant.plan_agent(text, filters, history=history_text(turns), user=user)
+    history = history_text(turns)
+    if file_request(text) is not None:
+        history += previous_answer(turns)
+    return assistant.plan_agent(text, filters, history=history, user=user)
+
+
+PREVIOUS_ANSWER_CHARS = 30000
+TIM_WEB_HEADER = "x-tim-web"        # LibreChat librechat.test.yaml: X-Tim-Web: '{{LIBRECHAT_BODY_TIMWEB}}'
+
+
+def previous_answer(turns: List[Turn], max_chars: int = PREVIOUS_ANSWER_CHARS) -> str:
+    """Câu nhờ tạo file: câu trả lời gần nhất ĐẦY ĐỦ (lịch sử thường chỉ giữ 600 ký tự), để "xuất câu trả lời trên ra
+    Word" có đủ nội dung. Trích dẫn [n] viết thành (nguồn n) như history_text, kèm danh sách nguồn của câu đó."""
+    prev = next((t for t in reversed(_real_turns(turns[:-1])) if t.role == "assistant"), None)
+    if prev is None or not prev.text.strip():
+        return ""
+    text = re.sub(r"^(?:>[^\n]*\n)+\s*", "", prev.text.strip())        # dòng tiến độ của agent ("> Tìm trên web: …")
+    text = re.sub(r"\[(W?\d+)\]", r"(nguồn \1)", text)
+    if len(text) > max_chars:
+        text = text[:max_chars] + "\n[…phần sau bị cắt]"
+    return f"\n\nCÂU TRẢ LỜI TRƯỚC (đầy đủ, kèm nguồn – dùng khi người dùng muốn xuất nó ra file):\n{text}"
 
 
 def _attach_notes(plan: Plan, notes: List[str]) -> Plan:
@@ -617,7 +678,7 @@ def create_app(assistant_factory, api_key: str, links: Optional[DocumentLinks] =
         raw_messages = [m for m in body.get("messages") or [] if isinstance(m, dict)]
         logger.info(f"Yêu cầu {body.get('model')}: tin nhắn cuối = {_shape(raw_messages[-1]) if raw_messages else '-'}")
         msgs = parse_messages(raw_messages, files.max_bytes) if files is not None else []
-        turns = [Turn(m.role, m.text) for m in msgs] if files is not None else parse_turns(raw_messages)
+        turns = [Turn(m.role, strip_artifacts(m.text).strip()) for m in msgs] if files is not None else parse_turns(raw_messages)
         cid = f"chatcmpl-{uuid.uuid4().hex[:24]}"
         if not turns or turns[-1].role != "user":
             turns.append(Turn("user", ""))
@@ -642,6 +703,16 @@ def create_app(assistant_factory, api_key: str, links: Optional[DocumentLinks] =
                 if links is not None:
                     ttl = int(link_ttl_hours * 3600)
                     assistant.linker = lambda doc_id, name, pages: links.url(doc_id, name, pages, principal.user_key, ttl)
+            if files is not None and files.links is not None:
+                # công cụ tao_file của agent: file lưu vào kho tạm CỦA NGƯỜI HỎI, liên kết ký theo người đó
+                assistant = assistant if pol.enabled else copy.copy(assistant)
+                key = principal.user_key
+                assistant.file_sink = lambda name, data: files.links.url(files.store.put(key, name, data), name, key)
+            if request.headers.get(TIM_WEB_HEADER, "").strip() == "1" and assistant.web is not None:
+                # nút "Web Search" của khung chat LibreChat (bản test): buộc tìm web cho câu hỏi này (_dispatch, AgentRun)
+                assistant = copy.copy(assistant)       # bản sao nhẹ: không sửa đối tượng dùng chung
+                assistant.force_web = True
+                logger.info("Nút Web Search bật (X-Tim-Web): buộc tìm web cho câu hỏi này")
             try:
                 reply = file_reply(files, assistant, msgs, principal.user_key, filters, features) if files else None
                 if reply is not None:
@@ -719,8 +790,16 @@ def create_app(assistant_factory, api_key: str, links: Optional[DocumentLinks] =
             return PlainTextResponse("Liên kết không hợp lệ hoặc đã hết hạn.", status_code=403)
         if status != 200 or path is None:
             return PlainTextResponse("File đã hết hạn lưu tạm.", status_code=404)
-        return FileResponse(path, media_type=file_media_type(name), filename=name,
-                            headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
+        headers = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
+        ext = Path(name).suffix.lower()
+        inline = q.get("xem") == "1" and ext in (".pdf", ".png", ".html")
+        if ext == ".html":
+            # bản xem trước do code dựng (src/files/xuat_file.preview_page): vẫn khóa chặt – không script, không tải gì ngoài
+            headers["Content-Security-Policy"] = ("default-src 'none'; style-src 'unsafe-inline'; img-src data:; "
+                                                  "base-uri 'none'; form-action 'none'; frame-ancestors 'none'; "
+                                                  "sandbox allow-popups allow-popups-to-escape-sandbox")
+        return FileResponse(path, media_type=file_media_type(name), filename=name, headers=headers,
+                            content_disposition_type="inline" if inline else "attachment")
 
     return Starlette(routes=[
         Route("/v1/models", models, methods=["GET"]),

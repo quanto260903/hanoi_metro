@@ -1,0 +1,135 @@
+# Thuật ngữ LĨNH VỰC CÔNG VIỆC của công ty (đường sắt đô thị, Hanoi Metro) – dùng cho quy tắc "tìm kỹ trên web".
+# src/agent/intent.py: work_related(). Câu hỏi (và câu hỏi trước của người dùng) chứa ít nhất một cụm dưới đây = liên quan
+# công việc → AI được chọn tìm thường hoặc tìm kỹ. Không chứa cụm nào = câu ngoài lĩnh vực (vd luật nghĩa vụ quân sự, thuế
+# cá nhân, kinh tế thế giới) → code luôn tìm THƯỜNG, trừ khi người hỏi nói rõ "tìm kỹ / nghiên cứu…".
+# Câu có mã tiêu chuẩn kỹ thuật (IEC 62497-1, EN 50126, TCVN, QCVN…) luôn tính là thuộc lĩnh vực (không cần ghi ở đây).
+# Mỗi dòng một cụm, viết có dấu hay không dấu đều được (so sánh sau khi bỏ dấu, chữ thường, khớp trọn từ).
+# Tránh cụm một âm tiết dễ trùng nghĩa ("ga" = gà, "tàu" = tàu biển…): viết thành cụm hai từ.
+
+# công ty, đơn vị, dự án
+hanoi metro
+ha noi metro
+hà nội metro
+hmc
+đường sắt hà nội
+công ty
+xí nghiệp
+ban quản lý đường sắt đô thị
+mrb
+tuyến 2a
+tuyến 3
+tuyến số
+tuyến metro
+tuyến đường sắt
+cát linh
+hà đông
+nhổn
+yên nghĩa
+nam thăng long
+trần hưng đạo
+văn cao
+
+# ngành đường sắt đô thị, giao thông công cộng
+đường sắt
+đường sắt đô thị
+metro
+mass transit
+subway
+railway
+rail
+tàu điện
+tàu điện ngầm
+tàu metro
+đoàn tàu
+toa tàu
+toa xe
+đầu máy
+chạy tàu
+lái tàu
+dừng tàu
+biểu đồ chạy tàu
+giờ chạy tàu
+khu gian
+nhà ga
+ga ngầm
+ga trên cao
+sân ga
+ke ga
+depot
+khu depot
+giao thông công cộng
+vận tải hành khách
+vận tải công cộng
+xe buýt
+brt
+tod
+hành khách
+rolling stock
+
+# hệ thống kỹ thuật
+tín hiệu
+thông tin tín hiệu
+signalling
+signaling
+cbtc
+ats
+atp
+ato
+goa
+goa1
+goa2
+goa3
+goa4
+scada
+psd
+cửa chắn ke ga
+afc
+soát vé
+thẻ vé
+vé lượt
+vé tháng
+giá vé
+đường ray
+ray dẫn
+ray thứ ba
+cấp điện kéo
+điện kéo
+trạm điện kéo
+tiếp xúc trên cao
+catenary
+thang cuốn
+thang máy nhà ga
+điều độ
+trung tâm điều khiển
+occ
+
+# vận hành, an toàn, bảo trì
+vận hành khai thác
+khai thác đường sắt
+bảo trì
+bảo dưỡng
+sửa chữa thiết bị
+an toàn chạy tàu
+an toàn đường sắt
+an toàn vận hành
+cứu hộ
+cứu viện
+sơ tán
+phòng cháy
+chữa cháy
+pccc
+sự cố chạy tàu
+
+# đầu tư, xây dựng, mua sắm (việc của công ty)
+đấu thầu
+gói thầu
+nhà thầu
+chủ đầu tư
+tổng mức đầu tư
+suất đầu tư
+dự án đường sắt
+dự án metro
+alstom
+siemens
+hitachi
+thales

@@ -103,6 +103,14 @@ class SQLiteStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._write_lock = threading.Lock()
         self._so_hieu_cache: Optional[List[Tuple[str, str]]] = None
+        # WAL là thiết lập lưu trong file: đặt MỘT lần ở đây. Đặt lại mỗi lần mở kết nối thì phải chờ khóa khi luồng khác
+        # đang mở/đóng (đo 18/12: một lần tìm kho kẹt 6–77 s). Kết nối giữ chỗ (_keeper) mở suốt đời đối tượng để SQLite
+        # không xóa rồi dựng lại file -wal/-shm mỗi khi kết nối cuối cùng đóng.
+        conn = sqlite3.connect(self.path, timeout=30)
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.close()
+        self._keeper = sqlite3.connect(self.path, timeout=30, check_same_thread=False)
+        self._keeper.execute("SELECT count(*) FROM sqlite_master").fetchone()     # mở WAL thật (tạo -wal/-shm)
         with self._conn() as c:
             c.executescript(_SCHEMA)
             have = {r[1] for r in c.execute("PRAGMA table_info(documents)")}
@@ -114,7 +122,6 @@ class SQLiteStore:
     def _conn(self) -> Iterator[sqlite3.Connection]:
         conn = sqlite3.connect(self.path, timeout=30)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL")
         try:
             yield conn
             conn.commit()

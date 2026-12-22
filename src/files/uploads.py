@@ -112,5 +112,12 @@ class FileLinks:
         return 200, found[1], found[0]
 
 
+# image python rút gọn không có /etc/mime.types: mimetypes không biết .docx / .xlsx → khai báo sẵn kiểu file kết quả
+_OFFICE_TYPES = {".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                 ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                 ".pdf": "application/pdf", ".png": "image/png", ".html": "text/html; charset=utf-8"}
+
+
 def media_type(name: str) -> str:
-    return mimetypes.guess_type(name)[0] or "application/octet-stream"
+    ext = os.path.splitext(name or "")[1].lower()
+    return _OFFICE_TYPES.get(ext) or mimetypes.guess_type(name)[0] or "application/octet-stream"

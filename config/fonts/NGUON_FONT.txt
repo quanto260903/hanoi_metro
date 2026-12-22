@@ -1,0 +1,5 @@
+Font DejaVu Sans (thường, đậm, nghiêng, đậm nghiêng) – dùng khi tạo file PDF (src/files/xuat_file.py).
+Có đủ chữ tiếng Việt ở cả 4 kiểu; font có sẵn của PyMuPDF thiếu chữ đậm có hai dấu (ố, ồ…) nên chữ bị lệch.
+Nguồn: bản DejaVu đi kèm gói opencv-python-headless trong image gateway (cv2/qt/fonts), chép ra 21/12/2026.
+Giấy phép: DejaVu Fonts License (dựa trên Bitstream Vera, được phép dùng, sửa và phân phối lại tự do)
+https://dejavu-fonts.github.io/License.html

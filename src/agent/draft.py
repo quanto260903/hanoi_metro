@@ -154,9 +154,14 @@ def build_docx(form: DraftForm, body_markdown: str, today: Optional[date] = None
     parts = _header(form, today or date.today()) + _body(body_markdown) + _footer(form)
     section = (f'<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="{int(20 * MM)}" w:right="{int(15 * MM)}" '
                f'w:bottom="{int(20 * MM)}" w:left="{int(30 * MM)}" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>')
+    return package_docx("".join(parts) + section)
+
+
+def package_docx(body_xml: str) -> bytes:
+    """Gói phần thân (đoạn, bảng, sectPr) thành file .docx tối thiểu Word mở được (dùng chung với src/files/xuat_file.py)."""
     document = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
                 '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
-                f'<w:body>{"".join(parts)}{section}</w:body></w:document>')
+                f'<w:body>{body_xml}</w:body></w:document>')
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("[Content_Types].xml",

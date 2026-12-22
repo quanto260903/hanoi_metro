@@ -154,12 +154,16 @@ class Runtime:
 
     @cached_property
     def web(self):
-        """Công cụ tìm web của vòng lặp agent (SearXNG tự cài, src/agent/web.py); None khi tắt agent hoặc chưa đặt WEB_SEARCH_URL."""
+        """Công cụ tìm web của vòng lặp agent (src/agent/web.py): SearXNG tự cài (WEB_SEARCH_URL) hoặc Tavily / Exa
+        (WEB_SEARCH_PROVIDER + khóa API); None khi tắt agent hoặc thiếu cấu hình máy tìm kiếm."""
         a = self.settings.agent
-        if not a.agent_mode or not a.web_search_url:
+        provider = a.web_search_provider
+        if not a.agent_mode:
+            return None
+        if provider not in ("tavily", "exa") and not a.web_search_url:
             return None
         from src.agent.tools import WebTools
-        from src.agent.web import QueryGuard, SearxngClient, WebAuditLog
+        from src.agent.web import ExaClient, QueryGuard, SearxngClient, TavilyClient, WebAuditLog
         log = Path(a.web_audit_log) if a.web_audit_log else None
         if log is not None and not log.is_absolute():
             log = self.settings.project_root / log
@@ -167,14 +171,45 @@ class Runtime:
         if a.web_pdf_ocr in ("vlm", "rapidocr"):
             from src.files.scan import ScanReader, vlm_factory
             ocr = ScanReader(a.web_pdf_ocr, max_pages=a.web_pdf_ocr_max_pages, vlm_factory=vlm_factory)
+        domains = a.web_allowed_domains.split(",")
+        if provider == "tavily":
+            client = TavilyClient(a.tavily_api_key, domains, max_results=a.web_max_results,
+                                  timeout=max(a.web_timeout_seconds, 20.0))
+        elif provider == "exa":
+            client = ExaClient(a.exa_api_key, domains, max_results=a.web_max_results,
+                               timeout=max(a.web_timeout_seconds, 30.0), snippet_chars=a.web_snippet_chars)
+        else:
+            client = SearxngClient(a.web_search_url, domains, max_results=a.web_max_results,
+                                   timeout=a.web_timeout_seconds)
+        reader = None
+        if a.web_reader:
+            from src.agent.llm import create_chat_model
+            from src.agent.reader import PageReader
+            def reader_model(model=a.web_reader_model):
+                llm = create_chat_model()
+                if model:
+                    llm.model = model
+                return llm
+            reader = PageReader(reader_model, a.organization, max_chars=a.web_reader_max_chars,
+                                max_parts=a.web_reader_max_parts, max_tokens=a.web_reader_max_tokens)
+        debug_dir = None
+        if a.web_debug_log:
+            debug_dir = Path(a.web_debug_dir)
+            if not debug_dir.is_absolute():
+                debug_dir = self.settings.project_root / debug_dir
+            logger.warning(f"WEB_DEBUG_LOG bật: ghi nhật ký kiểm tra (có câu hỏi) vào {debug_dir} – chỉ dùng ở bản test.")
+        logger.info(f"Tìm web: {provider}, trang được phép: {'mọi trang công khai' if not client.domains else len(client.domains)}"
+                    f", con đọc trang: {(a.web_reader_model or 'cùng model chính') if reader else 'tắt'}.")
         return WebTools(
-            client=SearxngClient(a.web_search_url, a.web_allowed_domains.split(","), max_results=a.web_max_results,
-                                 timeout=a.web_timeout_seconds),
+            client=client,
             guard=QueryGuard(a.web_public_issuers.split(","), max_words=a.web_query_max_words),
             audit=WebAuditLog(log),
             max_chars=a.web_fetch_max_chars,
             ocr=ocr,
             snippet_only=[d.strip().lower() for d in a.web_snippet_only_domains.split(",") if d.strip()],
+            reader=reader,
+            deep_max=a.web_deep_max,
+            debug_dir=debug_dir,
         )
 
     @cached_property

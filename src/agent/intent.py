@@ -16,6 +16,8 @@ Không chắc → tra cứu: nhầm sang tra cứu vẫn ra câu trả lời có
 
 import re
 import unicodedata
+from pathlib import Path
+from typing import Optional
 from dataclasses import dataclass
 
 from src.text.codes import extract_codes
@@ -148,6 +150,86 @@ _PROCUREMENT = re.compile(r"\b(?:dau thau|goi thau|lua chon nha thau|chi dinh th
 _ADVISE = re.compile(r"\b(?:tu van|can cu(?: phap ly)?|co so phap ly|theo (?:luat|quy dinh|phap luat)|"
                      r"lam theo (?:luat|quy dinh)|ap dung (?:luat|quy dinh|van ban)|quy dinh nao|"
                      r"luat (?:nao|gi|ra sao|the nao|lieu|liec)|thu tuc|trinh tu|phai lam gi|can lam gi|nhung gi)\b")
+
+
+# AGENT_ROUTE=wide: câu nhắc tới kiến thức bên ngoài → giao agent tự chọn kho / web (bản test, 17/12)
+_STANDARD_CODE = re.compile(r"\b(?:iec|en|iso|ieee|uic|astm|tcvn|qcvn|nfpa|bs|din|ansi|jis|gb|ul|itu|etsi|csa)"
+                            r"[ /-]?\d{2,}")
+_OUTSIDE = re.compile(r"\b(?:tieu chuan|quy chuan|luat|nghi dinh|thong tu|nghi quyet|van ban phap luat|"
+                      r"gia thi truong|bao gia|gia (?:ca|ban|tham khao|hien nay|bao nhieu)|thi truong|xu huong|"
+                      r"cong nghe (?:moi|hien dai|tien tien)|the gioi|quoc te|nuoc ngoai|cac nuoc|nhat ban|han quoc|"
+                      r"trung quoc|chau au|singapore|dong nam a|asean|chau a|khu vuc|mot so nuoc|nuoc khac|"
+                      r"kinh nghiem (?:cua |o |tai )?(?:cac|nuoc|quoc)|tin tuc|suat dau tu|chi phi (?:dau tu|xay dung) "
+                      r"(?:tren|moi|1) ?km|tim ky|tra cuu ky|tim hieu ky|nghien cuu|tong hop (?:cac )?nguon|"
+                      r"hien hanh|nha san xuat|nha cung cap|hang san xuat|metro (?:cac|o|tai)|"
+                      r"duong sat do thi (?:cac|o|tai|tren)|cbtc|goa ?[1-4]|tri tue nhan tao|chuyen doi so)\b")
+
+
+# ---------------------------------------------------------------- câu xin tạo file (công cụ tao_file của agent)
+_FILE_FORMAT = r"(word|docx|excel|xlsx|pdf|bang tinh)"
+_FILE_REQUEST = re.compile(
+    # động từ tạo / xuất … (≤ 80 ký tự) … định dạng: "làm cho tôi file Excel…", "xuất câu trả lời trên ra Word".
+    # Không dùng động từ nhiều nghĩa: "lưu trữ", "in", "kê / thiết kế", "chuyển"; "làm sao / làm rõ" là hỏi, không phải nhờ
+    rf"\b(?:tao|lam(?! (?:the nao|sao|gi|ro|viec|cach)\b)|xuat|lap|soan|viet|tong hop|dong goi)\b"
+    rf"[^.?!\n]{{0,80}}?\b{_FILE_FORMAT}\b"
+    # "… ra / thành / dưới dạng (file) PDF"
+    rf"|\b(?:ra|thanh|duoi dang|dang|sang|vao)\s+(?:(?:mot|1)\s+)?(?:(?:file|tep|ban|bang)\s+)?{_FILE_FORMAT}\b"
+    # "xuất file" không nói định dạng
+    r"|\bxuat\s+(?:ra\s+)?(?:file|tep)\b"
+    # có số lượng: "tương tự 1 file excel và 1 file pdf" ("gửi cho tôi file PDF của QĐ 123" là xin bản gốc: không tính)
+    rf"|\b(?:mot|1|2|3|hai|ba)\s+(?:file|tep|ban)\s+{_FILE_FORMAT}\b")
+_FORMATS = {"word": "docx", "docx": "docx", "excel": "xlsx", "xlsx": "xlsx", "bang tinh": "xlsx", "pdf": "pdf"}
+
+
+def file_request(text: str) -> Optional[frozenset]:
+    """Câu nhờ TẠO file ("làm file Excel so sánh…", "xuất câu trả lời trên ra PDF") → tập định dạng được nêu (rỗng = không
+    nói định dạng); None = không xin file. Câu hỏi về file có sẵn ("file PDF của quyết định 12 ở đâu") không tính: phải có
+    động từ tạo / xuất hoặc "ra / thành / dưới dạng <định dạng>"."""
+    words = fold(text or "")
+    if not _FILE_REQUEST.search(words):
+        return None
+    return frozenset(_FORMATS[m] for m in re.findall(rf"\b{_FILE_FORMAT}\b", words))
+
+
+# ---------------------------------------------------------------- lĩnh vực công việc (quy tắc "tìm kỹ trên web")
+WORK_TERMS_FILE = Path(__file__).resolve().parents[2] / "config" / "scope" / "linh_vuc_cong_ty.txt"
+_work_cache: dict = {}
+
+
+def _work_pattern(path: Path = WORK_TERMS_FILE) -> Optional["re.Pattern"]:
+    """Biểu thức khớp mọi cụm trong file thuật ngữ lĩnh vực (đã bỏ dấu); đọc lại khi file đổi."""
+    try:
+        mtime = path.stat().st_mtime
+    except OSError:
+        return None
+    hit = _work_cache.get(path)
+    if hit and hit[0] == mtime:
+        return hit[1]
+    terms = sorted({" ".join(fold(line).split()) for line in path.read_text(encoding="utf-8").splitlines()
+                    if line.strip() and not line.lstrip().startswith("#")}, key=len, reverse=True)
+    rx = re.compile(r"\b(?:" + "|".join(re.escape(t).replace(r"\ ", r"\s+") for t in terms if t) + r")\b") if terms else None
+    _work_cache[path] = (mtime, rx)
+    return rx
+
+
+def work_related(text: str, path: Path = WORK_TERMS_FILE) -> bool:
+    """Câu thuộc lĩnh vực công việc của công ty (đường sắt đô thị, Hanoi Metro…) theo danh mục thuật ngữ
+    config/scope/linh_vuc_cong_ty.txt. Không đọc được file → coi là liên quan (không hạn chế gì)."""
+    rx = _work_pattern(path)
+    words = fold(text or "")
+    # câu nêu mã tiêu chuẩn kỹ thuật (IEC 62497-1, EN 50126, TCVN, QCVN…) là việc kỹ thuật: tính là thuộc lĩnh vực
+    return True if rx is None else bool(rx.search(words) or _STANDARD_CODE.search(words))
+
+
+def formats_named(text: str) -> frozenset:
+    """Mọi định dạng file được nêu trong câu (không xét có phải câu xin file không) – agent dùng để kiểm đã tạo đủ loại."""
+    return frozenset(_FORMATS[m] for m in re.findall(rf"\b{_FILE_FORMAT}\b", fold(text or "")))
+
+
+def needs_web(text: str) -> bool:
+    """Câu có thể cần nguồn ngoài kho: văn bản pháp luật, mã tiêu chuẩn, giá – thị trường, công nghệ, nước ngoài, tin mới."""
+    words = fold(text or "")
+    return bool(needs_agent(text) or _STANDARD_CODE.search(words) or _OUTSIDE.search(words + " "))
 
 
 def needs_agent(text: str) -> bool:
