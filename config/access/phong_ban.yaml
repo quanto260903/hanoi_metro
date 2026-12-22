@@ -113,3 +113,13 @@ phong_ban:
     chuc_nang: >
       Chi nhánh trực thuộc Công ty (quy chế ban hành ngày 12/10/2026): quản lý, bảo trì kết cấu hạ tầng đường sắt đô thị.
     tu_khoa: [bảo trì kết cấu hạ tầng, Xí nghiệp bảo trì, XNBT, sửa chữa công trình, kiểm tra định kỳ công trình]
+
+  # Nhóm dữ liệu thử nghiệm (22/12/2026): thu hẹp phạm vi để so với chạy trên toàn kho. Nhãn CỘNG thêm vào nhãn phòng sẵn có,
+  # gán bằng data/to_cntt/ap_nhan.py (gỡ: ap_nhan.py --go); không khai báo mã/từ khóa để không ảnh hưởng gợi ý nhãn.
+  TCNTT:
+    ten: Tổ Công nghệ thông tin
+    ma_trong_so_hieu: []
+    chuc_nang: >
+      Mạng, máy chủ, phần cứng, thiết bị văn phòng, hệ thống thông tin của tuyến; website, app và web Merchant,
+      iOffice, Callbot, phần mềm Effect/tính lương, hệ thống thu soát vé tự động AFC.
+    tu_khoa: []

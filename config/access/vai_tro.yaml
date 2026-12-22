@@ -51,3 +51,8 @@ vai_tro:
     ten: Nhân viên
     xem: [phong_minh, CHUNG]
     chuc_nang: [hoi_dap, tom_tat, soan_thao, liet_ke]
+
+  pham_vi_hep:
+    ten: Thử nghiệm phạm vi hẹp (chỉ nhãn của nhóm mình, KHÔNG kèm tài liệu chung)
+    xem: [phong_minh]
+    chuc_nang: [hoi_dap, tom_tat, soan_thao, liet_ke]
