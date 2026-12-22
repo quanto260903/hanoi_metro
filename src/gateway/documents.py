@@ -17,9 +17,10 @@ import html
 import mimetypes
 import re
 import time
-from dataclasses import dataclass
+import unicodedata
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Optional, Sequence, Tuple, Union
+from typing import Callable, Dict, Optional, Sequence, Tuple, Union
 from urllib.parse import quote
 
 from src.store.base import DocumentStore
@@ -40,6 +41,9 @@ class DocumentLinks:
     roots: Sequence[Path]
     is_blocked: Callable[[str], bool]
     path_map: Sequence[Tuple[str, Path]] = ()
+    # tên file quá dài cho máy chủ Linux (giới hạn 255 byte, chữ Việt có dấu tốn 2–3 byte mỗi ký tự) được chép với tên
+    # rút gọn; bảng RENAME_FILE trong thư mục đích ghi "tên_rút_gọn<TAB>tên_gốc" (đường dẫn tương đối, chuẩn NFC)
+    renames: Dict[str, Path] = field(default_factory=dict)
 
     @classmethod
     def create(cls, secret: str, base_url: str, roots: Sequence[Union[str, Path]],
@@ -51,15 +55,19 @@ class DocumentLinks:
             return None
         key = hmac.new(secret.encode(), b"hanoi-metro/doc-links/v1", hashlib.sha256).digest()
         mapping = [(_norm(old).rstrip("/"), Path(new).resolve()) for old, new in path_map if str(old).strip()]
-        return cls(key, base_url.rstrip("/"), [Path(r).resolve() for r in roots if str(r).strip()], is_blocked,
-                   sorted(mapping, key=lambda m: -len(m[0])))
+        resolved = [Path(r).resolve() for r in roots if str(r).strip()]
+        return cls(key, base_url.rstrip("/"), resolved, is_blocked, sorted(mapping, key=lambda m: -len(m[0])),
+                   load_renames(list(dict.fromkeys([new for _, new in mapping] + resolved))))
 
     def local_path(self, source_path: str) -> Path:
         """Đường dẫn trong chỉ mục → file trên máy này (áp tiền tố dài nhất khớp; so không phân biệt hoa thường)."""
         src = _norm(source_path)
         for old, new in self.path_map:
             if src.lower() == old.lower() or src.lower().startswith(old.lower() + "/"):
-                return (new / src[len(old):].lstrip("/")).resolve()
+                path = (new / src[len(old):].lstrip("/")).resolve()
+                if not path.exists():
+                    path = self.renames.get(_nfc(path), path)
+                return path
         return Path(source_path).resolve()
 
     def sign(self, doc_id: str, user: str = "", expires: int = 0) -> str:
@@ -108,6 +116,27 @@ class DocumentLinks:
 
 def _norm(path: Union[str, Path]) -> str:
     return str(path).replace("\\", "/")
+
+
+RENAME_FILE = "_ten_rut_gon.tsv"
+
+
+def _nfc(path: Path) -> str:
+    return unicodedata.normalize("NFC", str(path))
+
+
+def load_renames(folders: Sequence[Path]) -> Dict[str, Path]:
+    """Bảng tên rút gọn của các thư mục gốc: đường dẫn đầy đủ theo tên gốc (NFC) → file rút gọn có thật."""
+    out: Dict[str, Path] = {}
+    for folder in folders:
+        table = folder / RENAME_FILE
+        if not table.is_file():
+            continue
+        for line in table.read_text(encoding="utf-8-sig").splitlines()[1:]:
+            short, sep, original = line.rstrip("\r").partition("\t")
+            if sep and short and original and (folder / short).is_file():
+                out[_nfc((folder / original).resolve())] = (folder / short).resolve()
+    return out
 
 
 def parse_path_map(spec: str) -> list:

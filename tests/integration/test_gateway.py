@@ -361,6 +361,18 @@ def test_index_built_on_windows_opens_file_through_path_map(indexed_store, tmp_p
     assert no_map.resolve(indexed_store, BB_ID, no_map.sign(BB_ID))[0] == 404
 
 
+def test_long_file_name_resolves_through_rename_table(tmp_path):
+    from src.gateway.documents import RENAME_FILE
+    goc = tmp_path / "goc" / "CV ĐI"
+    goc.mkdir(parents=True)
+    (goc / "Rất dài~.pdf").write_bytes(b"%PDF-1.4")
+    (tmp_path / "goc" / RENAME_FILE).write_text("tên_rút_gọn\ttên_gốc\nCV ĐI/Rất dài~.pdf\tCV ĐI/Rất dài thật dài.pdf\n",
+                                                 encoding="utf-8")
+    links = DocumentLinks.create("bi-mat", "http://h", [tmp_path / "goc"], lambda _: False, [("D:/40GB", tmp_path / "goc")])
+    assert links.local_path("D:\\40GB\\CV ĐI\\Rất dài thật dài.pdf") == (goc / "Rất dài~.pdf").resolve()
+    assert links.local_path("D:/40GB/CV ĐI/khác.pdf") == (goc / "khác.pdf").resolve()      # không có trong bảng: giữ nguyên
+
+
 def test_links_disabled_without_secret_keep_plain_citations(indexed_store):
     assert DocumentLinks.create("", "http://h", [], lambda _: False) is None
     client, _ = _client(indexed_store)
