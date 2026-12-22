@@ -44,6 +44,8 @@ import fitz
 
 from src.config import settings
 from src.ingestion.cloud_vlm import BudgetExceeded, CloudVLMParser
+from src.ingestion.orient import SCHEMA as ROTATION_SCHEMA
+from src.ingestion.orient import OrientationDetector, save as save_rotation
 from src.indexing.indexer import BlocklistNotConfigured
 
 logger = logging.getLogger("hanoi_metro.corpus")
@@ -146,6 +148,7 @@ class CorpusStore:
         self._lock = threading.Lock()
         with self._conn() as c:
             c.executescript(self._SCHEMA)
+            c.execute(ROTATION_SCHEMA)
 
     @contextmanager
     def _conn(self) -> Iterator[sqlite3.Connection]:
@@ -211,6 +214,22 @@ class CorpusStore:
         with self._lock, self._conn() as c:
             c.execute("UPDATE batches SET status=?, collected=? WHERE batch_id=?", (status, int(collected), batch_id))
 
+    # ---- hướng trang (src/ingestion/orient.py); page tính từ 1 như sổ VLM
+    def rotations(self) -> Dict[Tuple[str, int], int]:
+        with self._conn() as c:
+            return {(m, p): r for m, p, r in c.execute("SELECT md5, page, rotate FROM page_rotation")}
+
+    def reread_pages(self) -> Set[Tuple[str, int]]:
+        """Trang đã đọc khi còn nằm ngang, đã tìm ra hướng đúng: phải gửi lại dù sổ VLM đã có kết quả."""
+        with self._conn() as c:
+            return {(m, p) for m, p in c.execute("SELECT md5, page FROM page_rotation WHERE reread = 1")}
+
+    def reread_done(self, md5: str, page: int) -> None:
+        """Đã có bản đọc lại: bỏ cờ, và văn bản đã ghép thì đánh dấu ghép lại (assemble ghi đè, bộ nạp tự nạp lại)."""
+        with self._lock, self._conn() as c:
+            c.execute("UPDATE page_rotation SET reread = 0 WHERE md5=? AND page=?", (md5, page))
+            c.execute("UPDATE files SET status='stale' WHERE md5=? AND status IN ('assembled', 'partial')", (md5,))
+
     def set_item(self, custom_id: str, status: str) -> None:
         with self._lock, self._conn() as c:
             c.execute("UPDATE batch_items SET status=? WHERE custom_id=?", (status, custom_id))
@@ -220,8 +239,11 @@ class CorpusStore:
 # Điều phối
 # ------------------------------------------------------------------------------
 class Corpus:
-    def __init__(self, root: Path, store: CorpusStore, parser: CloudVLMParser, out_dir: Path, ocr_via: str = "vlm"):
+    def __init__(self, root: Path, store: CorpusStore, parser: CloudVLMParser, out_dir: Path, ocr_via: str = "vlm",
+                 detector: Optional[OrientationDetector] = None):
         self.root = Path(root)
+        self.detector = detector or OrientationDetector()
+        self._rotations: Optional[Dict[Tuple[str, int], int]] = None
         self.store = store
         self.parser = parser
         self.out_dir = Path(out_dir)
@@ -231,6 +253,20 @@ class Corpus:
     def _file(self, rel: str) -> Path:
         """Đường dẫn trong manifest ghi kiểu Windows (`CV\\a.pdf`); đổi `\\` → `/` để mở được cả trên Linux."""
         return self.root / rel.replace("\\", "/")
+
+    def _upright(self, md5: str, doc, p: int):
+        """Trang p (từ 0) đã xoay về hướng đọc được. Trang chưa xét hướng thì xét ngay trên máy và ghi lại – không bao giờ
+        gửi ảnh trang chưa biết hướng (trang nằm ngang làm VLM bịa số hiệu, ngày; xem orient.py)."""
+        if self._rotations is None:
+            self._rotations = self.store.rotations()
+        page, key = doc[p], (md5, p + 1)
+        if key not in self._rotations:
+            r = self.detector.check(page)
+            save_rotation(self.store.path, md5, p + 1, r, reread=False)
+            self._rotations[key] = r["rotate"]
+        if self._rotations[key]:
+            page.set_rotation((page.rotation + self._rotations[key]) % 360)
+        return page
 
     def is_api_route(self, route: str) -> bool:
         return route == "VLM" or (route == "STANDARD_OCR" and self.ocr_via == "vlm")
@@ -311,7 +347,7 @@ class Corpus:
     # ---- trang gửi API
     def pending_api_pages(self, plans: Dict[str, FilePlan]) -> List[Tuple[FilePlan, int]]:
         active = self.store.active_batch_pages()
-        done = self.parser.ledger.done_pages(self.parser.model)
+        done = self.parser.ledger.done_pages(self.parser.model) - self.store.reread_pages()
         failed = self.store.failed_local_pages()
         out = []
         for plan in plans.values():
@@ -333,6 +369,7 @@ class Corpus:
     def run_vlm_sync(self, plans: Dict[str, FilePlan], workers: int = 4) -> Dict[str, int]:
         self._require_blocklist()
         todo = self.pending_api_pages(plans)
+        reread = self.store.reread_pages()
         stats = {"pages": 0, "errors": 0, "stopped_budget": 0}
         stop = threading.Event()
 
@@ -341,7 +378,10 @@ class Corpus:
                 return
             doc = fitz.open(self._file(plan.path))
             try:
-                self.parser.parse_page(doc[p], p + 1, plan.md5)
+                key = (plan.md5, p + 1)
+                self.parser.parse_page(self._upright(plan.md5, doc, p), p + 1, plan.md5, force=key in reread)
+                if key in reread:
+                    self.store.reread_done(*key)
             finally:
                 doc.close()
 
@@ -383,7 +423,7 @@ class Corpus:
                     self.parser.blocklist.assert_allowed([plan.md5])     # kiểm tra lại ngay trước khi gửi
                     doc = fitz.open(self._file(plan.path))
                     try:
-                        body = self.parser.request_body(doc[p], p + 1)
+                        body = self.parser.request_body(self._upright(plan.md5, doc, p), p + 1)
                     finally:
                         doc.close()
                     custom_id = f"{plan.md5}:{p + 1}"
@@ -431,6 +471,7 @@ class Corpus:
                         self.parser.record_external(md5, int(page), body["choices"][0]["message"].get("content") or "",
                                                     int(usage.get("prompt_tokens", 0)), int(usage.get("completion_tokens", 0)), discount)
                         self.store.set_item(custom_id, "done")
+                        self.store.reread_done(md5, int(page))
                         stats["done"] += 1
                     else:
                         self.store.set_item(custom_id, "failed")   # sẽ được gửi lại ở lần batch-submit sau
@@ -502,6 +543,23 @@ class Corpus:
         body = [f"<!-- TRANG {n} [{route}] -->\n\n{md}" for n, route, md in pages]
         return "\n".join(head) + "\n\n" + "\n\n".join(body) + "\n"
 
+    def rotation_jobs(self, plans: Dict[str, FilePlan], out: Path, read_only: bool = False) -> int:
+        """Ghi danh sách trang API chưa xét hướng cho `python -m src.ingestion.orient`: trang chưa đọc, hoặc (read_only)
+        trang đã đọc – trang nào hóa ra nằm ngang được đánh dấu đọc lại."""
+        checked = set(self.store.rotations())
+        done = self.parser.ledger.done_pages(self.parser.model)
+        jobs = []
+        for plan in plans.values():
+            if self.parser.blocklist.is_blocked(plan.md5):
+                continue
+            pages = [p + 1 for p, r in sorted(plan.routes.items()) if self.is_api_route(r)
+                     and (plan.md5, p + 1) not in checked and ((plan.md5, p + 1) in done) == read_only]
+            if pages:
+                jobs.append({"md5": plan.md5, "path": str(self._file(plan.path)), "pages": pages,
+                             "reread": [p for p in pages if (plan.md5, p) in done]})
+        Path(out).write_text(json.dumps(jobs, ensure_ascii=False), encoding="utf-8")
+        return sum(len(j["pages"]) for j in jobs)
+
     def status(self, plans: Dict[str, FilePlan]) -> Dict[str, int]:
         routes: Dict[str, int] = {}
         for plan in plans.values():
@@ -519,7 +577,7 @@ class Corpus:
 def main(argv: Optional[List[str]] = None) -> int:
     sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser(description="Bóc tách toàn kho theo kết quả page_router")
-    ap.add_argument("command", choices=["status", "local", "vlm-sync", "batch-submit", "batch-collect", "assemble", "run"])
+    ap.add_argument("command", choices=["status", "local", "vlm-sync", "batch-submit", "batch-collect", "assemble", "run", "xoay-ds"])
     ap.add_argument("--root", type=Path, default=Path(os.getenv("CORPUS_ROOT", r"D:\40GB")))
     ap.add_argument("--results", type=Path, default=Path(os.getenv("CORPUS_RESULTS_DIR", r"D:\40GB\_phan_tich_chi_phi_VLM\ket_qua")))
     ap.add_argument("--out", type=Path, default=settings.project_root / os.getenv("CORPUS_MD_DIR", "data/corpus_md"))
@@ -529,6 +587,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--batch-pages", type=int, default=500)
     ap.add_argument("--max-batches", type=int, default=1)
     ap.add_argument("--partial", action="store_true", help="assemble: ghép tạm cả văn bản còn trang chờ API (chỉ phần text gốc)")
+    ap.add_argument("--da-doc", action="store_true", help="xoay-ds: chỉ xét trang ĐÃ đọc (trang nằm ngang sẽ được đọc lại)")
+    ap.add_argument("--ra", type=Path, default=Path("data/xoay_ds.json"), help="xoay-ds: file danh sách cho src.ingestion.orient")
     ap.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
 
@@ -598,6 +658,8 @@ def _dispatch(cmd: str, args, plans, corpus: "Corpus") -> None:
         print("Batch đã tạo:", corpus.submit_batches(plans, settings.get_vlm_client(), args.batch_pages, args.max_batches))
     if cmd == "batch-collect":
         print("Kết quả Batch:", corpus.collect_batches(settings.get_vlm_client()))
+    if cmd == "xoay-ds":
+        print("Trang cần xét hướng:", corpus.rotation_jobs(plans, args.ra, args.da_doc))
     if cmd in ("assemble", "run"):
         print("Ghép Markdown:", corpus.assemble(plans, partial=getattr(args, "partial", False)))
 

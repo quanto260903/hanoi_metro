@@ -279,12 +279,12 @@ def cmd_candidates(rt, policy: AccessPolicy, code: str, out: Path, min_score: in
 
 
 PERSONAL_OWNER = "TCNS"
-_RX_ID_WORD = re.compile(r"(c[aă]n c[uư][oớ]c|ch[uứ]ng minh nh[aâ]n d[aâ]n|\bcccd\b|\bcmnd\b)", re.I)
+_RX_ID_WORD = re.compile(r"(c[aă]n c[uư][oớ]c|ch[uứ]ng minh nh[aâ]n d[aâ]n|đ[iị]nh danh c[aá] nh[aâ]n|\bcccd\b|\bcmnd\b)", re.I)
 _RX_ID_NUM = re.compile(r"(?<!\d)0\d{11}(?!\d)")
 
 
 def has_personal_ids(text: str) -> bool:
-    """Danh sách có số CCCD (12 số) kèm chữ "căn cước"/"chứng minh nhân dân": dữ liệu cá nhân → chỉ TCNS xem."""
+    """Danh sách có số CCCD (12 số) kèm chữ "căn cước"/"định danh cá nhân"/"chứng minh nhân dân": dữ liệu cá nhân → chỉ TCNS xem."""
     return bool(_RX_ID_WORD.search(text or "")) and len(set(_RX_ID_NUM.findall(text or ""))) >= 1
 
 

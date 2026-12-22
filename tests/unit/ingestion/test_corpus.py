@@ -207,3 +207,84 @@ def test_rapidocr_reader_falls_back_to_page_text_without_engine():
     assert reader.parse(page, 1) == "Công văn số 916"
     empty = SimpleNamespace(get_text=lambda kind: "")
     assert "trang 2" in reader.parse(empty, 2)
+
+
+class FakeDetector:
+    """Hướng trang do RapidOCR quyết định (chậm, phụ thuộc máy): giả lập kết quả, đếm số trang đã xét."""
+
+    def __init__(self, rotate=0):
+        self.rotate, self.seen = rotate, 0
+
+    def check(self, page):
+        self.seen += 1
+        return {"ratio": 0.2, "s0": 0, "s90": 900, "s270": 5, "rotate": self.rotate}
+
+
+def _image_size(body):
+    import base64
+    pix = fitz.Pixmap(base64.b64decode(body["messages"][1]["content"][1]["image_url"]["url"].split(",", 1)[1]))
+    return pix.width, pix.height
+
+
+def test_unchecked_page_is_turned_before_it_is_sent(tmp_path, monkeypatch):
+    corpus, plans = _setup(tmp_path, blocked=[C])
+    corpus.detector = FakeDetector(rotate=90)
+    monkeypatch.setattr("src.ingestion.corpus.os.remove", lambda p: None)
+    client = FakeBatchClient()
+    corpus.submit_batches(plans, client, batch_pages=10, work_dir=tmp_path / "batches")
+    assert corpus.detector.seen == 2, "mọi trang gửi đi đều đã được xét hướng"
+    w, h = _image_size(client.uploaded[0][0]["body"])
+    assert w > h, "trang A4 dọc được xoay 90° trước khi chụp ảnh gửi đi"
+    assert corpus.store.rotations() == {(A, 3): 90, (B, 1): 90}
+
+
+def test_page_read_sideways_is_sent_again_and_file_reassembled(tmp_path, monkeypatch):
+    from src.ingestion.orient import save
+    corpus, plans = _setup(tmp_path, blocked=[C])
+    corpus.detector = FakeDetector(rotate=0)
+    monkeypatch.setattr("src.ingestion.corpus.os.remove", lambda p: None)
+    corpus.run_local(plans)
+    corpus.parser.ledger.record(A, 3, corpus.parser.model, "SO 3184 BIA", 1, 1, 0.0)    # đã đọc khi trang còn nằm ngang
+    corpus.parser.ledger.record(B, 1, corpus.parser.model, "trang B", 1, 1, 0.0)
+    assert corpus.assemble(plans)["assembled"] == 2 and "3184" in (tmp_path / "md" / f"{A}.md").read_text(encoding="utf-8")
+    assert corpus.pending_api_pages(plans) == []
+
+    save(corpus.store.path, A, 3, {"ratio": .2, "s0": 0, "s90": 900, "s270": 5, "rotate": 90}, reread=True)
+    save(corpus.store.path, B, 1, {"ratio": 9, "s0": None, "s90": None, "s270": None, "rotate": 0}, reread=True)
+    assert [(pl.md5, p) for pl, p in corpus.pending_api_pages(plans)] == [(A, 2)], "trang đứng thẳng không bị gửi lại"
+
+    client = FakeBatchClient(reply="SO 5184 DUNG")
+    corpus.submit_batches(plans, client, batch_pages=10, work_dir=tmp_path / "batches")
+    assert corpus.detector.seen == 0 and _image_size(client.uploaded[0][0]["body"])[0] > _image_size(client.uploaded[0][0]["body"])[1]
+    client.state = "completed"
+    corpus.collect_batches(client)
+    assert corpus.store.reread_pages() == set() and corpus.store.file_status()[A] == "stale"
+    assert corpus.assemble(plans)["assembled"] == 1
+    text = (tmp_path / "md" / f"{A}.md").read_text(encoding="utf-8")
+    assert "5184" in text and "3184" not in text
+
+
+def test_sync_reread_overwrites_the_old_reading(tmp_path):
+    from src.ingestion.orient import save
+    corpus, plans = _setup(tmp_path, blocked=[C, B])
+    corpus.detector = FakeDetector()
+    corpus.parser.ledger.record(A, 3, corpus.parser.model, "cu", 1, 1, 0.0)
+    save(corpus.store.path, A, 3, {"ratio": .2, "s0": 0, "s90": 900, "s270": 5, "rotate": 270}, reread=True)
+    sent = []
+
+    def fake_create(**kw):
+        sent.append(kw)
+        return iter([SimpleNamespace(usage=None, choices=[SimpleNamespace(finish_reason="stop", delta=SimpleNamespace(content="moi"))])])
+    corpus.parser._create_with_retry = fake_create
+    assert corpus.run_vlm_sync(plans, workers=1)["pages"] == 1 and len(sent) == 1
+    assert corpus.parser.ledger.get(A, 3, corpus.parser.model)[0] == "moi" and corpus.store.reread_pages() == set()
+
+
+def test_rotation_job_lists_split_read_and_unread_pages(tmp_path):
+    corpus, plans = _setup(tmp_path, blocked=[C])
+    corpus.parser.ledger.record(A, 3, corpus.parser.model, "x", 1, 1, 0.0)
+    corpus.rotation_jobs(plans, tmp_path / "a.json")
+    corpus.rotation_jobs(plans, tmp_path / "b.json", read_only=True)
+    unread, read = (json.loads((tmp_path / f).read_text(encoding="utf-8")) for f in ("a.json", "b.json"))
+    assert [(j["md5"], j["pages"], j["reread"]) for j in unread] == [(B, [1], [])]
+    assert [(j["md5"], j["pages"], j["reread"]) for j in read] == [(A, [3], [3])]

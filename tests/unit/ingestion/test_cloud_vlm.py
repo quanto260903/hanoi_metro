@@ -190,3 +190,12 @@ def test_long_sentence_loop_inside_table_cell():
     line = "|  | Cải tạo đê tả Bùi | 1 | " + sentence * 30
     assert is_looping(line)
     assert collapse_inline_repeats(line).count("821/QĐ-UBND") == 1
+
+
+def test_reread_keeps_the_money_already_spent(tmp_path):
+    from src.ingestion.cloud_vlm import VLMLedger
+    led = VLMLedger(tmp_path / "l.db")
+    led.record("a" * 32, 1, "m", "cu", 10, 10, 0.004)
+    led.record("a" * 32, 1, "m", "moi", 10, 10, 0.003)
+    assert led.get("a" * 32, 1, "m")[0] == "moi"
+    assert abs(led.spent_usd() - 0.007) < 1e-9, "tiền của lần đọc sai hướng vẫn tính vào hạn mức"

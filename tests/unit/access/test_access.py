@@ -349,6 +349,7 @@ def test_draft_split_doc_codes_and_personal_ids(tmp_path):
     assert doc_code_hits(doc("054 phương án.pdf"), policy, "Mã số hồ sơ: TXWJ-054 Phiên bản A") == ["XN2"]
     assert doc_code_hits(doc("bao cao.pdf"), policy, "nội dung thường") == []
     assert has_personal_ids("Căn cước công dân 037201004350") and not has_personal_ids("số 037201004350")
+    assert has_personal_ids("Số định danh cá nhân: 037201004350")
     codes, src = draft_split_codes(doc("1245 QĐ.pdf"), policy, {}, "Chứng minh nhân dân/Căn cước 015089000144")
     assert codes == ["TCNS"] and "CCCD" in src
 

@@ -70,6 +70,11 @@ class VLMLedger:
         markdown TEXT NOT NULL, in_tokens INTEGER, out_tokens INTEGER, cost_usd REAL, created_at TEXT,
         PRIMARY KEY (md5, page, model, prompt_version)
     );
+    -- bản cũ bị thay khi đọc lại một trang (trang trước đó gửi sai hướng): giữ để tiền đã trả vẫn tính vào hạn mức
+    CREATE TABLE IF NOT EXISTS vlm_pages_cu (
+        md5 TEXT, page INTEGER, model TEXT, prompt_version TEXT, markdown TEXT, in_tokens INTEGER, out_tokens INTEGER,
+        cost_usd REAL, created_at TEXT, replaced_at TEXT
+    );
     """
 
     def __init__(self, path: Path):
@@ -100,6 +105,9 @@ class VLMLedger:
     def record(self, md5: str, page: int, model: str, markdown: str, in_tokens: int, out_tokens: int, cost: float,
                raw: Optional[str] = None) -> None:
         with self._lock, self._conn() as c:
+            c.execute("INSERT INTO vlm_pages_cu SELECT md5, page, model, prompt_version, markdown, in_tokens, out_tokens, "
+                      "cost_usd, created_at, ? FROM vlm_pages WHERE md5=? AND page=? AND model=? AND prompt_version=?",
+                      (datetime.now().isoformat(timespec="seconds"), md5, page, model, PROMPT_VERSION))
             c.execute("INSERT OR REPLACE INTO vlm_pages (md5, page, model, prompt_version, markdown, in_tokens, out_tokens, "
                       "cost_usd, created_at, raw) VALUES (?,?,?,?,?,?,?,?,?,?)",
                       (md5, page, model, PROMPT_VERSION, markdown, in_tokens, out_tokens, cost,
@@ -124,7 +132,8 @@ class VLMLedger:
 
     def spent_usd(self) -> float:
         with self._conn() as c:
-            return float(c.execute("SELECT COALESCE(SUM(cost_usd), 0) FROM vlm_pages").fetchone()[0])
+            return float(c.execute("SELECT (SELECT COALESCE(SUM(cost_usd), 0) FROM vlm_pages) + "
+                                   "(SELECT COALESCE(SUM(cost_usd), 0) FROM vlm_pages_cu)").fetchone()[0])
 
     def stats(self, current_prompt_only: bool = False) -> dict:
         """Tổng chi (mọi lần chạy) dùng cho hạn mức; current_prompt_only=True để đo token/trang của prompt đang dùng."""
@@ -235,12 +244,13 @@ class CloudVLMParser:
     def parse(self, page: Any, page_num: int, pdf_path: Optional[str] = None, doc_md5: Optional[str] = None) -> str:
         return self.parse_page(page, page_num, doc_md5).markdown
 
-    def parse_page(self, page: Any, page_num: int, doc_md5: Optional[str]) -> PageResult:
+    def parse_page(self, page: Any, page_num: int, doc_md5: Optional[str], force: bool = False) -> PageResult:
+        """force: đọc lại dù sổ đã có kết quả (trang trước đó gửi sai hướng); kết quả mới ghi đè."""
         if not doc_md5:
             raise ValueError("CloudVLMParser cần md5 của file để kiểm tra danh sách chặn và lưu kết quả")
         self.blocklist.assert_allowed([doc_md5])          # kiểm tra lại ngay trước khi gửi
 
-        cached = self.ledger.get(doc_md5, page_num, self.model)
+        cached = None if force else self.ledger.get(doc_md5, page_num, self.model)
         if cached is not None:
             return PageResult(cached[0], cached[1] or 0, cached[2] or 0, cached[3] or 0.0, True)
 
