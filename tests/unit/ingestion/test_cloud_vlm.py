@@ -199,3 +199,20 @@ def test_reread_keeps_the_money_already_spent(tmp_path):
     led.record("a" * 32, 1, "m", "moi", 10, 10, 0.003)
     assert led.get("a" * 32, 1, "m")[0] == "moi"
     assert abs(led.spent_usd() - 0.007) < 1e-9, "tiền của lần đọc sai hướng vẫn tính vào hạn mức"
+
+
+def test_empty_cell_loop_is_cut_but_wide_tables_are_kept(tmp_path):
+    from src.ingestion.cloud_vlm import collapse_inline_repeats
+    for cell in ("|  ", "| --- ", "<td></td>"):
+        loop = "| 1 | Máy biến áp |\n| 2 | Tủ điện " + cell * 400
+        assert is_looping(loop) and is_looping(loop[:-1]), cell
+        kept = collapse_inline_repeats(loop)
+        assert "Máy biến áp" in kept and "Tủ điện" in kept and len(kept) < 60
+    for wide in ("| a " + "|  " * 76 + "|", "| 1 " + "| --- " * 76 + "|", "<tr>" + "<td></td>" * 76 + "</tr>"):
+        assert not is_looping(wide) and collapse_inline_repeats(wide) == wide
+    closed = "|  " * 400 + "|\n| 3 | Cáp | 5 |"
+    assert not is_looping(closed), "vòng lặp đã qua, phần sau vẫn đọc tiếp được"
+
+    client = FakeClient(text="| 1 | a |\n" + "|  " * 4000)
+    res = _parser(tmp_path, client).parse_page(FakePage(), 1, MD5)
+    assert res.out_tokens < 2000 and "| 1 | a |" in res.markdown and len(res.markdown) < 40

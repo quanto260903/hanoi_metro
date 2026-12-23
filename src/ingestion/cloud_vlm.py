@@ -293,7 +293,10 @@ class CloudVLMParser:
 
 _RX_INLINE_REPEAT = re.compile(r"(.{3,300}?)\1{4,}", re.S)   # câu lặp trong ô bảng có thể dài > 100 ký tự
 _RX_SPACE_RUN = re.compile(r"[ \t]{200,}$")
-_RX_MARKUP = re.compile(r"<[^>]*>|[|\-:=*_#\s]")
+_RX_MARKUP = re.compile(r"^/?(?:t[dhr]|d|h|r)?>|<[^>]*>|</?(?:t[dhr]?)?$|[|\-:=*_#\s]")
+# ô trống (hoặc ô phân cách "---") liền nhau: đo 23/12/2026 trên 90.841 trang đã đọc, bảng thật dài nhất 76 ô, vòng lặp > 400 ô
+EMPTY_CELL_LOOP = 100
+_RX_EMPTY_CELLS = re.compile(r"(?:\|[ \t]*(?::?-+:?[ \t]*)?(?=\|)){%d,}|(?:<td[^>]*>\s*</td>\s*){%d,}" % (EMPTY_CELL_LOOP, EMPTY_CELL_LOOP))
 TABLE_LOOP_REPEATS = 20     # bảng thật có thể có 5–6 ô "BT" liền nhau; vòng lặp thật dài hàng trăm lần
 
 
@@ -317,11 +320,11 @@ def _loop_runs(line: str, min_repeats: int):
 def collapse_inline_repeats(text: str) -> str:
     """
     Gộp cụm lặp trong một dòng ("quận Bắc Từ Liêm, " × 40 -> một lần): ngoài bảng khi lặp >= 5 lần, trong dòng bảng
-    khi lặp >= 20 lần. Không đụng tới dòng phân cách "|---|---|", ô trống "<td></td>" lặp lại, khoảng trắng canh lề.
+    khi lặp >= 20 lần. Dòng phân cách "|---|---|", ô trống "<td></td>" chỉ bỏ khi dài tới EMPTY_CELL_LOOP ô liền nhau.
     """
     out = []
     for line in text.split("\n"):
-        line = re.sub(r"[ \t]{200,}", " ", line)
+        line = _RX_EMPTY_CELLS.sub("", re.sub(r"[ \t]{200,}", " ", line))
         need = TABLE_LOOP_REPEATS if _is_table_line(line) else 5
         for m in sorted(_loop_runs(line, need), key=lambda m: -m.start()):
             line = line[:m.start()] + m.group(1) + line[m.end():]
@@ -342,6 +345,8 @@ def is_looping(text: str, repeats: int = 12) -> bool:
     """
     tail = text[-2400:]
     if _RX_SPACE_RUN.search(tail):
+        return True
+    if any(m.end() >= len(tail.rstrip()) - 10 for m in _RX_EMPTY_CELLS.finditer(tail)):      # 10: ô cuối đang viết dở
         return True
     last = tail.rstrip().split("\n")[-1]
     need = TABLE_LOOP_REPEATS if _is_table_line(last) else 8

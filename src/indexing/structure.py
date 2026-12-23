@@ -234,6 +234,8 @@ def extract_admin(lines: List[Line], head_lines: int = 30) -> Tuple[AdminInfo, L
             continue
         info.markers.append("noi_nhan")
         for j in range(idx, len(lines)):
+            if lines[j].page != lines[idx].page:      # trang sau là phụ lục, biểu, chương trình kèm theo: phải giữ
+                break
             text = lines[j].text.strip()
             drop.add(j)
             if j > idx and re.match(r"^[-–•+]\s*\S", text):

@@ -153,3 +153,12 @@ def test_nested_html_table_text_stays_in_outer_cell():
         "<tr><td>OR</td><td>x</td></tr>\n</table>"))
     assert len(blocks) == 1
     assert table_rows(blocks[0].text)[1] == [["AND", "0 1"], ["OR", "x"]]
+
+
+def test_attachment_after_the_recipient_list_is_kept():
+    letter = "Số: 126/GM-VP\nKính gửi: Các Sở\nMời dự kiểm tra hiện trường.\nNơi nhận:\n- Như trên;\n- Lưu: VT.\nPhạm Văn Chiến"
+    lines, _ = clean_pages([(1, letter), (2, "CHƯƠNG TRÌNH\n- 08h45: Đón đoàn tại ga S8\n- 09h35: Kiểm tra Depot")])
+    info, body = extract_admin(lines)
+    text = "\n".join(ln.text for ln in body)
+    assert "Kiểm tra Depot" in text and "Đón đoàn" in text and "Lưu: VT" not in text
+    assert info.noi_nhan == ["Như trên", "Lưu: VT"], "dòng gạch đầu dòng ở phụ lục không phải nơi nhận"

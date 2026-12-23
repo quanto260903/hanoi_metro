@@ -130,6 +130,18 @@ def direct_text_markdown(page, tables: bool = True) -> str:
 # Lưu trạng thái
 # ------------------------------------------------------------------------------
 LOCAL_FAILED = "LOCAL_FAILED"     # route lưu cho trang trích trên máy thất bại (chờ API)
+SCAN_IMAGE_RATIO, SCAN_TEXT_MAX = 0.7, 250
+
+
+def is_stamped_scan(page, markdown: str) -> bool:
+    """
+    Trang scan mà lớp chữ chỉ có dòng chữ ký số ("SAO Y; …", "Ký bởi: …"): page_router thấy có chữ nên xếp DIRECT_TEXT, nội dung
+    trong ảnh bị mất. Nhận theo ảnh phủ gần kín trang và rất ít chữ (23/12/2026: 57 văn bản mất trang 1, chữ dài nhất 148 ký tự).
+    """
+    if len(markdown) >= SCAN_TEXT_MAX or not page.rect.get_area():
+        return False
+    boxes = [fitz.Rect(i["bbox"]) & page.rect for i in page.get_image_info()]
+    return any(not b.is_empty and b.get_area() >= SCAN_IMAGE_RATIO * page.rect.get_area() for b in boxes)
 
 
 class CorpusStore:
@@ -311,6 +323,8 @@ class Corpus:
                         md = self._rapidocr(doc[p], p + 1)
                     else:
                         md = direct_text_markdown(doc[p], tables=mode == "full")
+                        if is_stamped_scan(doc[p], md):
+                            route, md = LOCAL_FAILED, ""
                     self.store.save_local(plan.md5, p, route, md)
             finally:
                 doc.close()
@@ -503,6 +517,7 @@ class Corpus:
                     row = self.parser.ledger.get(plan.md5, p + 1, self.parser.model)
                     md = row[0] if row else None
                     missing_api += md is None
+                    route = route if self.is_api_route(route) else "VLM"      # đọc từ ảnh: không coi là chữ gõ máy có sẵn
                 else:
                     md = local.get(p)
                     missing_local += md is None

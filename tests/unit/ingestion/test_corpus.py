@@ -8,7 +8,7 @@ from src.indexing.document import load_markdown
 from src.indexing.indexer import Blocklist, BlocklistNotConfigured
 from src.indexing.structured import StructuredChunker
 from src.ingestion.cloud_vlm import CloudVLMParser, VLMLedger
-from src.ingestion.corpus import Corpus, CorpusStore, direct_text_markdown, load_plan
+from src.ingestion.corpus import Corpus, CorpusStore, FilePlan, direct_text_markdown, load_plan
 
 A, B, C = "a" * 32, "b" * 32, "c" * 32
 
@@ -288,3 +288,30 @@ def test_rotation_job_lists_split_read_and_unread_pages(tmp_path):
     unread, read = (json.loads((tmp_path / f).read_text(encoding="utf-8")) for f in ("a.json", "b.json"))
     assert [(j["md5"], j["pages"], j["reread"]) for j in unread] == [(B, [1], [])]
     assert [(j["md5"], j["pages"], j["reread"]) for j in read] == [(A, [3], [3])]
+
+
+def _scan(ratio, lines):
+    """Trang có ảnh phủ `ratio` chiều cao và vài dòng chữ đè lên (dòng chữ ký số của văn thư)."""
+    def draw(page):
+        pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 40, 40))
+        pix.clear_with(230)
+        page.insert_image(fitz.Rect(0, 0, 595, 842 * ratio), pixmap=pix, keep_proportion=False)
+        _text(lines)(page)
+    return draw
+
+
+def test_scan_with_only_a_signature_line_is_sent_to_api(tmp_path):
+    long_text = [f"Noi dung van ban dong so {i} co san chu" for i in range(12)]
+    _pdf(tmp_path / "a.pdf", [_scan(1, ["SAO Y; UBND; 16/12/2025 13:35:34"]), _scan(1, long_text),
+                              _scan(0.3, ["Hinh 1. So do tuyen"]), _text(["Trang ngan"])])
+    plan = FilePlan(A, "a.pdf", 4, {p: "DIRECT_TEXT" for p in range(4)})
+    parser = CloudVLMParser(ledger=VLMLedger(tmp_path / "ledger.db"), blocklist=Blocklist(set()), client=SimpleNamespace())
+    corpus = Corpus(tmp_path, CorpusStore(tmp_path / "corpus.db"), parser, tmp_path / "out")
+    corpus.run_local({A: plan}, workers=1)
+    assert [p for _, p in corpus.pending_api_pages({A: plan})] == [0]
+    assert corpus.assemble({A: plan})["incomplete"] == 1, "chưa đọc trang 1 thì chưa coi là xong"
+
+    parser.ledger.record(A, 1, parser.model, "QUYET DINH phe duyet du an", 1, 1, 0.0)
+    assert corpus.assemble({A: plan})["assembled"] == 1
+    text = (tmp_path / "out" / f"{A}.md").read_text(encoding="utf-8")
+    assert "<!-- TRANG 1 [VLM] -->\n\nQUYET DINH" in text and "<!-- TRANG 2 [DIRECT_TEXT] -->" in text
